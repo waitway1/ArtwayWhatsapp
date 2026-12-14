@@ -3,11 +3,20 @@
 class InvalidRecipientError extends Error {
   constructor() { super('WhatsApp 确认号码无效或未注册，已跳过。'); }
 }
-function inspectChat(phone, body = '', before = [], attachment = null, binding = null) {
+class UnverifiedDirectoryRecipientError extends Error {}
+function inspectChat(phone, body = '', before = [], attachment = null, binding = null, dismissInvalid = false) {
   const root = document.querySelector('#main');
   const composer = root?.querySelector('footer [contenteditable="true"][role="textbox"]');
-  const dialog = document.querySelector('[role="dialog"]')?.innerText || '';
-  const invalid = /电话号码.*(?:无效|不在)|号码.*(?:未.*注册|不存在)|phone number.*(?:invalid|not registered)|isn.t on WhatsApp|not on WhatsApp/i.test(dialog);
+  const invalidDialog = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [data-animate-modal-popup="true"]')]
+    .find(node => node.getClientRects().length && /号码.*(?:无效|不在|未[^。]*注册|没有注册|尚未注册|不存在)|phone number.*(?:invalid|not registered)|isn.t on WhatsApp|not on WhatsApp/i.test(node.innerText || ''));
+  const dialogPhone = invalidDialog?.innerText.match(/\+\s*\d[\d\s().-]{5,}\d/)?.[0].replace(/\D/g, '');
+  const invalid = !!invalidDialog && (!dialogPhone || dialogPhone === phone ||
+    (/^521[1-9]\d{9}$/.test(dialogPhone) ? '52' + dialogPhone.slice(3) === phone : /^521[1-9]\d{9}$/.test(phone) && '52' + phone.slice(3) === dialogPhone));
+  if (invalid && dismissInvalid) {
+    const button = [...invalidDialog.querySelectorAll('button, [role="button"]')].find(node =>
+      node.getClientRects().length && /^(确定|好|关闭|OK|Close)$/i.test((node.getAttribute('aria-label') || node.innerText).trim()));
+    button?.click();
+  }
   const login = !composer && !!document.querySelector('div[data-ref], canvas[aria-label]') && /log in|scan|扫描|登录/i.test(document.body.innerText);
   const header = root?.querySelector('header');
   const labels = [...(header?.querySelectorAll('[title]') || [])].map(n => n.getAttribute('title'));
@@ -16,21 +25,49 @@ function inspectChat(phone, body = '', before = [], attachment = null, binding =
   const title = header?.querySelector('[data-testid="conversation-info-header-chat-title"]')?.textContent?.trim() || header?.innerText.split('\n')[0]?.trim() || '';
   const headerId = header?.querySelector('[data-testid="conversation-info-header-button"]')?.id || '';
   const verified = labels.some(value => String(value).replace(/\D/g, '') === phone) || identities.includes(phone) || !!(binding && binding.phone === phone && binding.title === title && binding.headerId === headerId && title);
-  const normalized = value => String(value).replace(/\s+/g, ' ').trim();
+  const normalized = value => String(value).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
   const allMessages = [...(root?.querySelectorAll('[data-id]') || [])];
   const statusTitles = node => [...node.querySelectorAll('[data-testid="msg-meta"] svg title')].map(title => title.textContent);
   const statusLabels = node => [node, ...node.querySelectorAll('[data-testid="msg-meta"], [data-testid="msg-meta"] [aria-label], [data-testid="msg-meta"] [data-icon]')].map(item => item.getAttribute?.('aria-label') || item.getAttribute?.('data-icon') || '').filter(Boolean);
   const outgoing = allMessages.filter(node => node.getAttribute('data-id').startsWith('true_') || node.querySelector('[data-testid="tail-out"], .message-out, [aria-label="你："], [aria-label="You:"]') || statusTitles(node).some(title => ['wds-ic-sent','wds-ic-delivered','wds-ic-read','ic-sent','ic-delivered','ic-read','ic-clock'].includes(title)) || statusLabels(node).some(label => /sent|delivered|read|已发送|已送达|已读|clock|等待/i.test(label)));
-  const candidates = outgoing.filter(n => !before.includes(n.getAttribute('data-id')) && (attachment ? attachment.kind === 'image' ? !!n.querySelector('img, [data-testid*="media"], [data-testid*="image"], [data-testid="image-thumb"]') : n.innerText.includes(attachment.name) : normalized(n.querySelector('.selectable-text, [data-testid="selectable-text"]')?.innerText || '') === normalized(body)));
+  const freshOutgoing = outgoing.filter(node => !before.includes(node.getAttribute('data-id')));
+  const textSelector = '.selectable-text, [data-testid="selectable-text"]';
+  const candidates = freshOutgoing.filter(node => {
+    if (attachment) return attachment.kind === 'image'
+      ? !!node.querySelector('img, [data-testid*="media"], [data-testid*="image"], [data-testid="image-thumb"]')
+      : node.innerText.includes(attachment.name);
+    const segments = [...node.querySelectorAll(textSelector)].filter(segment =>
+      !segment.parentElement.closest(textSelector) && !segment.closest('[data-testid="quoted-message"], [data-testid="link-preview"]'));
+    const displayed = normalized(segments.map(segment => segment.innerText).join(' '));
+    if (!segments.length) return false;
+    if (displayed === normalized(body)) return true;
+    // innerText omits the markers of WhatsApp's rendered ordered lists.
+    const numbers = segments.flatMap(segment => [...segment.querySelectorAll('ol')].flatMap(list => {
+      let number = list.start;
+      return [...list.children].filter(item => item.tagName === 'LI').map(item => {
+        if (item.hasAttribute('value')) number = item.value;
+        const marker = number;
+        number += list.reversed ? -1 : 1;
+        return marker;
+      });
+    }));
+    const markers = [...body.matchAll(/^ *(\d+)\. +/gm)];
+    if (!numbers.length || numbers.length !== markers.length ||
+        numbers.some((number, index) => number !== Number(markers[index][1]))) return false;
+    return displayed === normalized(body.replace(/^ *\d+\. +/gm, ''));
+  });
   const message = candidates.length === 1 ? candidates[0] : null;
   const acknowledged = message && (message.querySelector('[data-icon="msg-check"], [data-icon="msg-dblcheck"], [data-icon="msg-dblcheck-ack"]') || statusTitles(message).some(title => ['wds-ic-sent','wds-ic-delivered','wds-ic-read','ic-sent','ic-delivered','ic-read'].includes(title)) || statusLabels(message).some(label => /sent|delivered|read|已发送|已送达|已读/i.test(label)));
   const failed = message?.querySelector('[data-icon="msg-error"], [data-testid="msg-error"]');
   const sendButton = root?.querySelector('footer [data-icon="send"]')?.closest('button, [role="button"]') || [...(root?.querySelectorAll('footer button, footer [role="button"]') || [])].find(button => /^(send|发送)$/i.test(button.getAttribute('aria-label') || '') || [...button.querySelectorAll('svg title')].some(title=>/^(?:wds-)?ic-send(?:-filled)?$/.test(title.textContent)));
   return {
     online: navigator.onLine, invalid, login, verified, composer: !!composer, title, headerId,
+    hasContactInfo: !!header?.querySelector('[data-testid="conversation-info-header-button"]'),
     draft: composer?.innerText || '', canSend: !!sendButton && !sendButton.disabled,
     ids: allMessages.map(n => n.getAttribute('data-id')),
     messageId: acknowledged ? message.getAttribute('data-id') : '', failed: !!failed,
+    candidateCount: candidates.length,
+    freshOutgoingCount: freshOutgoing.length,
   };
 }
 
@@ -51,17 +88,19 @@ async function bounded(promise, ms, reason = 'WhatsApp 页面加载超时，请�
   finally { clearTimeout(timer); }
 }
 
-async function verifyNamedRecipient(contents, phone, timeout = 15000) {
+async function verifyNamedRecipient(contents, phone, timeout = 15000, trace = () => {}) {
   const opened = await evaluate(contents, () => {
     const button = [...document.querySelectorAll('button')].find(node => /^(新聊天|New chat)$/i.test(node.getAttribute('aria-label') || ''));
     if (!button) return false;
     button.click(); return true;
   });
   if (!opened) throw new Error('无法找到 WhatsApp 新聊天入口，不能核验已保存名称的号码。');
+  trace('directory_opened');
   await wait(700);
   let inputReady = false;
-  const start = Date.now();
+  let start = Date.now();
   while (Date.now() - start < timeout) {
+    if ((await evaluate(contents, inspectChat, phone)).invalid) throw new InvalidRecipientError();
     inputReady = await evaluate(contents, () => {
       const drawer = [...document.querySelectorAll('[data-testid="new-chat-drawer"], [data-testid="drawer-left"]')].find(n=>n.querySelector('input[role="textbox"], [contenteditable="true"]'));
       const input = drawer?.querySelector('input[role="textbox"], [contenteditable="true"]');
@@ -80,18 +119,25 @@ async function verifyNamedRecipient(contents, phone, timeout = 15000) {
   }
   if (!inputReady) throw new Error('号码搜索输入框未就绪。');
   await contents.insertText(phone);
+  trace('directory_query_entered');
+  start = Date.now();
   let match = '';
   let stableSince = 0;
   while (Date.now() - start < timeout) {
     if ((await evaluate(contents, inspectChat, phone)).invalid) throw new InvalidRecipientError();
-    const found = await evaluate(contents, expected => {
+    const observation = await evaluate(contents, expected => {
       const drawer = [...document.querySelectorAll('[data-testid="new-chat-drawer"], [data-testid="drawer-left"]')].find(n=>n.querySelector('input[role="textbox"], [contenteditable="true"]'));
       const input = drawer?.querySelector('input[role="textbox"], [contenteditable="true"]');
-      if ((input?.value ?? input?.innerText)?.trim() !== expected) return '';
+      const query = (input?.value ?? input?.innerText ?? '').trim();
       const rows = [...(drawer?.querySelectorAll('[data-testid="cell-frame-container"]') || [])].filter(node => node.getBoundingClientRect().width > 0);
-      const names = [...new Set(rows.map(row => row.querySelector('[data-testid="cell-frame-title"]')?.innerText.trim()).filter(Boolean))];
-      return names.length === 1 ? names[0] : '';
+      const queryState = !input ? 'missing' : query === expected ? 'exact' :
+        /^[+\d\s().-]+$/.test(query) && query.replace(/\D/g, '') === expected ? 'formatted_match' : 'mismatch';
+      const name = rows.length === 1 ? rows[0].querySelector('[data-testid="cell-frame-title"]')?.innerText.trim() || '' : '';
+      return {queryState, visibleResults: rows.length, hasResultTitle: Boolean(name), name};
     }, phone);
+    const {name, ...detail} = observation;
+    trace('directory_results', detail);
+    const found = ['exact', 'formatted_match'].includes(detail.queryState) ? name : '';
     if (found && found === match && Date.now() - stableSince > 600) break;
     if (found !== match) { match = found; stableSince = Date.now(); }
     await wait(200);
@@ -101,20 +147,25 @@ async function verifyNamedRecipient(contents, phone, timeout = 15000) {
     const drawer = [...document.querySelectorAll('[data-testid="new-chat-drawer"], [data-testid="drawer-left"]')].find(n=>n.querySelector('input[role="textbox"], [contenteditable="true"]'));
     const input = drawer?.querySelector('input[role="textbox"], [contenteditable="true"]');
     const rows = [...(drawer?.querySelectorAll('[data-testid="cell-frame-container"]') || [])].filter(node => node.getBoundingClientRect().width > 0);
-    const matches = rows.filter(row => row.querySelector('[data-testid="cell-frame-title"]')?.innerText.trim() === name);
-    const names = new Set(rows.map(row => row.querySelector('[data-testid="cell-frame-title"]')?.innerText.trim()).filter(Boolean));
-    if ((input?.value ?? input?.innerText)?.trim() !== expected || !matches.length || names.size !== 1) return false;
-    const rect = matches[0].getBoundingClientRect();
-    return {x:rect.x + rect.width / 2, y:rect.y + rect.height / 2};
+    const query = (input?.value ?? input?.innerText ?? '').trim();
+    if (!/^[+\d\s().-]+$/.test(query) || query.replace(/\D/g, '') !== expected || rows.length !== 1 ||
+      rows[0].querySelector('[data-testid="cell-frame-title"]')?.innerText.trim() !== name) return false;
+    const rect = rows[0].getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    return rows[0].contains(document.elementFromPoint(x, y)) ? {x, y} : false;
   }, phone, match);
   if (!selected) throw new Error('号码搜索结果发生变化，已停止发送。');
+  trace('directory_result_clickable');
   await contents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mousePressed',x:selected.x,y:selected.y,button:'left',clickCount:1});
   await contents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',x:selected.x,y:selected.y,button:'left',clickCount:1});
+  start = Date.now();
   while (Date.now() - start < timeout) {
     const state = await evaluate(contents, inspectChat, phone);
+    trace('directory_chat_state', {composer: state.composer, hasTitle: Boolean(state.title), titleMatches: state.title === match, verified: state.verified});
     if(state.composer && state.title && state.title!==match && !await evaluate(contents,()=>[...document.querySelectorAll('[data-testid="new-chat-drawer"]')].some(n=>n.getBoundingClientRect().width&&n.innerText.trim()))){
       await nativeClick(contents,'[data-testid="conversation-info-header-button"]');
-      const deadline=Date.now()+15000;
+      const deadline=Date.now()+timeout;
       while(Date.now()<deadline){
         const correct = await evaluate(contents, findVerifiedContactPanel, phoneAliases(phone));
         if(correct){
@@ -130,30 +181,24 @@ async function verifyNamedRecipient(contents, phone, timeout = 15000) {
     }
     await wait(200);
   }
-  const diagnostic=await evaluate(contents,inspectChat,phone);
-  throw new Error('号码对应的会话尚未就绪，消息未发送。'+JSON.stringify({match,title:diagnostic.title,composer:diagnostic.composer}));
+  throw new Error('号码对应的会话尚未就绪，消息未发送。');
 }
 
-async function prepareRecipient(contents, phone, {mockUrl, readyTimeout = 45000} = {}) {
+async function prepareRecipient(contents, phone, {mockUrl, readyTimeout = 45000, trace = () => {}} = {}) {
+  trace('current_chat_check');
   const initial = await evaluate(contents, inspectChat, phone);
+  if (initial.invalid) throw new InvalidRecipientError();
   if (initial.draft.trim()) throw new Error('所选账号有未发送草稿，请先处理草稿再继续任务。');
   if (initial.composer && initial.verified) return null;
-  if (!mockUrl && await evaluate(contents,()=>!!document.querySelector('button[aria-label="新聊天"],button[aria-label="New chat"]'))) {
-    try { return await verifyNamedRecipient(contents, phone, Math.min(readyTimeout,15000)); }
-    catch (error) {
-      // A username-directory result may not open as a normal contact. Only
-      // this unsupported branch falls back to WhatsApp's explicit phone route.
-      if (!/会话尚未就绪|唯一的联系人/.test(error.message)) throw error;
-    }
-  }
-  await bounded(contents.loadURL(mockUrl ? `${mockUrl}?phone=${phone}` : `https://web.whatsapp.com/send?phone=${phone}`), readyTimeout);
+  if (!mockUrl) return verifyNamedRecipient(contents, phone, Math.min(readyTimeout, 15000), trace);
+  await bounded(contents.loadURL(`${mockUrl}?phone=${phone}`), readyTimeout);
   const start = Date.now();
   while (Date.now() - start < readyTimeout) {
     const state = await evaluate(contents, inspectChat, phone);
+    trace('mock_chat_state', {composer: state.composer, verified: state.verified, online: state.online, login: state.login, invalid: state.invalid});
     if (state.invalid) throw new InvalidRecipientError();
     if (!state.online || state.login) throw new Error(state.login ? '账号未登录，请先扫码登录。' : '账号网络已断开，请检查连接。');
     if (state.composer && state.verified) return null;
-    if (state.composer && state.title) return verifyNamedRecipient(contents, phone, Math.max(15000, readyTimeout - (Date.now() - start)));
     await wait(300);
   }
   throw new Error('会话输入框未就绪，请检查账号登录或网络连接。');
@@ -187,6 +232,9 @@ function phoneAliases(phone) {
   const aliases = [phone];
   if (/^52[1-9]\d{9}$/.test(phone)) aliases.push('521' + phone.slice(2));
   else if (/^521[1-9]\d{9}$/.test(phone)) aliases.push('52' + phone.slice(3));
+  // Argentine mobile numbers may be listed without the international mobile prefix 9.
+  if (/^54[1-3]\d{9}$/.test(phone)) aliases.push('549' + phone.slice(2));
+  else if (/^549[1-3]\d{9}$/.test(phone)) aliases.push('54' + phone.slice(3));
   return aliases;
 }
 
@@ -318,11 +366,28 @@ async function sendWhatsAppMessage(contents, row, onDispatch, { mockUrl, readyTi
   let binding;
   let preparedText;
   const normalize = value => value.replace(/\s+/g, ' ').trim();
+  const diagnostics = row.diagnostics ??= [];
+  const trace = (stage, detail = {}) => {
+    const previous = diagnostics.at(-1);
+    if (previous?.stage === stage && JSON.stringify(previous.detail) === JSON.stringify(detail)) return;
+    diagnostics.push({at: new Date().toISOString(), stage, detail});
+    if (diagnostics.length > 80) diagnostics.shift();
+    saveProgress();
+  };
   try {
-    binding = await prepareRecipient(contents, row.phone, {mockUrl,readyTimeout});
-    if (row.contactName && !mockUrl) binding = await syncContactName(contents, row.phone, row.contactName, binding);
+    trace('attempt_started');
+    binding = await prepareRecipient(contents, row.phone, {mockUrl,readyTimeout,trace});
+    trace('recipient_verified');
+    if (row.contactName && !mockUrl) {
+      trace('contact_name_sync');
+      binding = await syncContactName(contents, row.phone, row.contactName, binding);
+      trace('contact_name_synced');
+    }
     let state = await evaluate(contents, inspectChat, row.phone, '', [], null, binding);
-    if (state.draft.trim()) return { status: 'failed', fatal: true, reason: '此客户会话已有未发送草稿，请先处理。' };
+    if (state.draft.trim()) {
+      trace('existing_draft');
+      return { status: 'failed', fatal: true, reason: '此客户会话已有未发送草稿，请先处理。' };
+    }
     const parts = row.attachments?.length
       ? [...(row.message ? [{body: row.message}] : []), ...row.attachments.map(attachment => ({ attachment }))]
       : (row.message ? [{body:row.message}] : []);
@@ -337,12 +402,14 @@ async function sendWhatsAppMessage(contents, row, onDispatch, { mockUrl, readyTi
         return { status: 'unconfirmed', fatal: true, reason: describeProgress() + '有内容已提交但结果未确认，请先核实。' };
       }
       for (let attempt = 0; attempt < 2; attempt++) {
+        const detail = {part: index + 1, kind: part.attachment?.kind || 'text', attempt: attempt + 1};
         try {
+          trace('part_preparing', detail);
           state=await evaluate(contents,inspectChat,row.phone,'',[],null,binding);
           if(!state.verified)throw new Error('收件人核验失败。');
           const before=state.ids;
           if(part.attachment) {
-            await uploadAttachment(contents,part.attachment,!!mockUrl);
+            await uploadAttachment(contents, part.attachment, !!mockUrl, stage => trace(stage, detail));
           } else {
             await evaluate(contents, () => { document.querySelector('#main footer [contenteditable="true"][role="textbox"]').focus(); });
             if (!state.draft.trim()) {
@@ -352,17 +419,6 @@ async function sendWhatsAppMessage(contents, row, onDispatch, { mockUrl, readyTi
             state=await evaluate(contents,inspectChat,row.phone,'',[],null,binding);
             if (!state.verified || normalize(state.draft) !== normalize(part.body)) throw new Error('发送前文字校验失败。');
           }
-          const findSendButton = media => {
-            const scopes=media?[...document.querySelectorAll('[role="dialog"], [data-animate-modal-popup="true"]'),document]:[document.querySelector('#main footer')];
-            for(const scope of scopes){
-              const buttons=[...(scope?.querySelectorAll('[data-icon="send"]') || [])].map(icon=>icon.closest('button,[role="button"]'));
-              buttons.push(...(scope?.querySelectorAll('button[aria-label="Send"],button[aria-label="发送"],[role="button"][aria-label^="发送"],[role="button"][aria-label^="Send"]') || []));
-              buttons.push(...[...(scope?.querySelectorAll('svg title') || [])].filter(title=>/^(?:wds-)?ic-send(?:-filled)?$/.test(title.textContent)).map(title=>title.closest('button,[role="button"]')));
-              const button=buttons.find(button=>button&&!button.disabled&&button.getBoundingClientRect().width&&(!media||!button.closest('#main footer')));
-              if(button&&!button.disabled&&button.getBoundingClientRect().width){const rect=button.getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};}
-            }
-            return false;
-          };
           const deadlineToSend = Date.now() + Math.min(5000, readyTimeout);
           let clicked;
           do {
@@ -375,6 +431,9 @@ async function sendWhatsAppMessage(contents, row, onDispatch, { mockUrl, readyTi
           if (!state.verified || (!part.attachment && normalize(state.draft) !== normalize(part.body))) {
             throw new Error('发送前会话或草稿已变化。');
           }
+          clicked = await evaluate(contents, findSendButton, !!part.attachment);
+          if (!clicked) throw new Error('发送按钮已移位或被遮挡，本项未提交。');
+          trace('part_send_button_verified', detail);
           onDispatch();
           preparedText = undefined;
           dispatched = true;
@@ -382,10 +441,12 @@ async function sendWhatsAppMessage(contents, row, onDispatch, { mockUrl, readyTi
           saveProgress();
           await contents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mousePressed',x:clicked.x,y:clicked.y,button:'left',clickCount:1});
           await contents.debugger.sendCommand('Input.dispatchMouseEvent',{type:'mouseReleased',x:clicked.x,y:clicked.y,button:'left',clickCount:1});
+          trace('part_click_dispatched', detail);
           const deadline = Date.now() + ackTimeout;
           while (Date.now() < deadline) {
             state = await evaluate(contents, inspectChat, row.phone, part.body || '', before,
               part.attachment ? {kind: part.attachment.kind, name: part.attachment.name} : null, binding);
+            trace('part_receipt_observed', {...detail, outgoing: state.freshOutgoingCount, candidates: state.candidateCount, confirmed: !!state.messageId, failed: state.failed, verified: state.verified, online: state.online, login: state.login});
             if (!state.verified || !state.online || state.login) throw new Error('会话或连接发生变化，发送结果待核实。');
             if (state.messageId) {
               progress[index] = { status: 'confirmed', messageId: state.messageId };
@@ -403,9 +464,14 @@ async function sendWhatsAppMessage(contents, row, onDispatch, { mockUrl, readyTi
             }
             await wait(300);
           }
-          if (progress[index]?.status !== 'confirmed') throw new Error('WhatsApp 尚未确认此项的发送结果。');
+          if (progress[index]?.status !== 'confirmed') {
+            const detail = state.candidateCount === 0 ? '未检测到新发出的消息' :
+              state.candidateCount === 1 ? '检测到新消息，但未收到发送回执' : '检测到多条候选消息，无法对应本次发送';
+            throw new Error(`WhatsApp 发送结果待核实：${detail}。`);
+          }
           break;
         } catch (error) {
+          trace('part_error', {...detail, reason: error.message});
           if (progress[index]?.status === 'awaiting') {
             return {status: 'unconfirmed', fatal: !state.online || state.login, reason: describeProgress() + error.message};
           }
@@ -425,6 +491,7 @@ async function sendWhatsAppMessage(contents, row, onDispatch, { mockUrl, readyTi
     }
     return {status: 'succeeded', messageId: parts.map((_, index) => progress[index].messageId).join(',')};
   } catch (error) {
+    trace('attempt_error', {reason: error.message});
     if (preparedText) {
       try {
         const chat = await evaluate(contents, inspectChat, row.phone, '', [], null, binding);
@@ -441,21 +508,52 @@ async function sendWhatsAppMessage(contents, row, onDispatch, { mockUrl, readyTi
     if (!dispatched && error instanceof InvalidRecipientError) {
       // Dismiss an explicit number error before the next recipient is opened.
       try {
-        await evaluate(contents, () => {
-          const dialog = document.querySelector('[role="dialog"]');
-          const dismiss = [...(dialog?.querySelectorAll('button, [role="button"]') || [])].find(button =>
-            /^(确定|好|关闭|OK|Close)$/i.test((button.getAttribute('aria-label') || button.innerText).trim()));
-          dismiss?.click();
-        });
-        if (!(await evaluate(contents, inspectChat, row.phone)).invalid) return { status: 'skipped', reason: error.message };
+        trace('recipient_unregistered');
+        await evaluate(contents, inspectChat, row.phone, '', [], null, null, true);
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          if (!(await evaluate(contents, inspectChat, row.phone)).invalid) {
+            trace('invalid_dialog_closed');
+            return { status: 'skipped', reason: error.message };
+          }
+          await wait(100);
+        }
       } catch {}
+      trace('invalid_dialog_blocking');
       return { status: 'skipped', fatal: true, reason: '号码无效，已跳过。WhatsApp 提示窗口仍未关闭，请关闭后继续。' };
     }
     try { await contents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27}); await contents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27}); } catch {}
     return { status: dispatched ? 'unconfirmed' : 'failed', fatal: true, reason: error.message, code: error.code, retryable: !dispatched && !Object.keys(row.partProgress || {}).length && /联系人.*(?:入口|未就绪|未得到确认)|唯一的联系人|会话输入框未就绪/.test(error.message) };
   }
 }
-async function uploadAttachment(contents, attachment, testPage = false) {
+function findSendButton(media, remember = false) {
+  const scope = media ? document : document.querySelector('#main footer');
+  if (!scope) return null;
+  const buttons = new Set([...scope.querySelectorAll('[data-icon="send"], svg title, [aria-label]')]
+    .filter(node => node.getAttribute('data-icon') === 'send' ||
+      /^(?:wds-)?ic-send(?:-filled)?$/.test(node.tagName === 'title' ? node.textContent : '') ||
+      /^(Send|发送)$/i.test(node.getAttribute('aria-label') || ''))
+    .map(node => node.closest('button, [role="button"]'))
+    .filter(button => button && (!media || !button.closest('#main footer'))));
+  if (remember) {
+    globalThis.artwayExistingMediaSendButtons = new WeakSet(
+      [...buttons].filter(button => button.getBoundingClientRect().width > 0 && button.getBoundingClientRect().height > 0));
+    return null;
+  }
+  const points = [];
+  for (const button of buttons) {
+    if (media && globalThis.artwayExistingMediaSendButtons?.has(button)) continue;
+    if (button.disabled || button.getAttribute('aria-disabled') === 'true' || button.closest('[inert], [aria-hidden="true"]')) continue;
+    const rect = button.getBoundingClientRect();
+    if (!rect.width || !rect.height) continue;
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    if (button.contains(document.elementFromPoint(x, y))) points.push({x, y});
+  }
+  return points.length === 1 ? points[0] : null;
+}
+
+async function uploadAttachment(contents, attachment, testPage = false, trace = () => {}) {
   // Intercept before the menu click: setting files via DOM does not close a
   // native Windows picker that WhatsApp has already opened.
   let chooser = null;
@@ -464,7 +562,7 @@ async function uploadAttachment(contents, attachment, testPage = false) {
   try {
     await contents.debugger.sendCommand('Page.enable');
     await contents.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
-    return await uploadAttachmentFile(contents, attachment, testPage, () => chooser);
+    return await uploadAttachmentFile(contents, attachment, testPage, () => chooser, trace);
   } finally {
     contents.debugger.removeListener('message', onChooser);
     if (!contents.isDestroyed() && contents.debugger.isAttached()) {
@@ -473,9 +571,11 @@ async function uploadAttachment(contents, attachment, testPage = false) {
   }
 }
 
-async function uploadAttachmentFile(contents, attachment, testPage = false, getChooser = () => null) {
+async function uploadAttachmentFile(contents, attachment, testPage = false, getChooser = () => null, trace = () => {}) {
   const fs=require('node:fs');
   if(!fs.existsSync(attachment.path))throw new Error(`附件“${attachment.name}”已丢失。`);
+  trace('attachment_file_found');
+  await evaluate(contents, findSendButton, true, true);
   if(!testPage) await evaluate(contents,()=>{
     const button=document.querySelector('#main footer button[aria-label="附加"],#main footer button[aria-label="Attach"],#main footer [data-icon="plus-rounded"],#main footer [data-icon="clip"]')?.closest('button,[role="button"]');
     if (!button) throw new Error('WhatsApp 附加按钮未就绪。');
@@ -507,6 +607,7 @@ async function uploadAttachmentFile(contents, attachment, testPage = false, getC
     return false;
   })();
   if(!menuClicked)throw new Error(`未找到“${attachment.kind==='image'?'照片和视频':'文档'}”入口，图片未发送。`);
+  trace('attachment_menu_selected');
   await wait(testPage?0:350);
   await contents.debugger.sendCommand('DOM.enable');
   if (!testPage) {
@@ -528,6 +629,7 @@ async function uploadAttachmentFile(contents, attachment, testPage = false, getC
       const {nodeId} = await contents.debugger.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector: 'input[data-artway-photo-input="true"]'});
       if (!nodeId) throw new Error('照片入口已关闭，图片未发送。');
       await contents.debugger.sendCommand('DOM.setFileInputFiles', {nodeId, files: [attachment.path]});
+      trace('attachment_file_input_fallback');
     } else {
       const {node} = await contents.debugger.sendCommand('DOM.describeNode', {backendNodeId: chooser.backendNodeId});
       const attrs = Object.fromEntries(Array.from({length: (node.attributes || []).length / 2}, (_,i) => [node.attributes[i*2], node.attributes[i*2+1]]));
@@ -541,12 +643,14 @@ async function uploadAttachmentFile(contents, attachment, testPage = false, getC
     if(!nodeId)throw new Error('测试附件入口不可用。');
     await contents.debugger.sendCommand('DOM.setFileInputFiles',{nodeId,files:[attachment.path]});
   }
+  trace('attachment_file_supplied');
   const start=Date.now();
   while(Date.now()-start<20000){
-    const ready=await evaluate(contents,()=>{
-      return [...document.querySelectorAll('[data-icon="send"],button[aria-label="Send"],button[aria-label="发送"]')].some(icon=>!icon.closest('#main footer')&&icon.getBoundingClientRect().width>0) || [...document.querySelectorAll('svg title')].some(title=>/^(?:wds-)?ic-send(?:-filled)?$/.test(title.textContent)&&!title.closest('#main footer')&&title.closest('svg').getBoundingClientRect().width>0);
-    });
-    if(ready)return;
+    const ready = await evaluate(contents, findSendButton, true);
+    if (ready) {
+      trace('attachment_preview_ready');
+      return;
+    }
     await wait(250);
   }
   throw new Error('附件预览未就绪，没有发送此附件。');

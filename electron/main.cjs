@@ -20,6 +20,7 @@ const { CampaignStore } = require("./lib/campaign-store.cjs");
 const { CampaignService } = require("./lib/campaign-service.cjs");
 const { sendWhatsAppMessage } = require("./lib/whatsapp-sender.cjs");
 const { AttachmentStore } = require("./lib/message-attachments.cjs");
+const { build: { appId } } = require("../package.json");
 
 const WHATSAPP_URL = "https://web.whatsapp.com/";
 const MOCK_URL = `file://${path.join(__dirname, "mock-account.html").replace(/\\/g, "/")}`;
@@ -29,6 +30,8 @@ const useMockBrowser = process.env.ARTWAY_MOCK_BROWSER === "1";
 if (process.env.ARTWAY_USER_DATA_DIR) {
   app.setPath("userData", path.resolve(process.env.ARTWAY_USER_DATA_DIR));
 }
+
+if (process.platform === "win32") app.setAppUserModelId(appId);
 
 const ownsInstance = app.requestSingleInstanceLock();
 if (!ownsInstance) app.quit();
@@ -40,7 +43,9 @@ let campaignService = null;
 let attachmentStore = null;
 let activeAccountId = null;
 let attachedView = null;
-let browserBounds = { x: 292, y: 64, width: 900, height: 700 };
+let sendingView = null;
+const defaultBrowserBounds = { x: 292, y: 64, width: 900, height: 700 };
+let browserBounds = defaultBrowserBounds;
 let browserVisible = true;
 let isQuitting = false;
 let tray = null;
@@ -241,7 +246,11 @@ function getOrCreateAccountView(account) {
 
 function detachActiveView() {
   if (!attachedView) return;
-  attachedView.setVisible(false);
+  if (attachedView === sendingView) {
+    positionSendingView(attachedView, false);
+  } else {
+    attachedView.setVisible(false);
+  }
   attachedView = null;
 }
 
@@ -251,9 +260,10 @@ function attachActiveView() {
   if (!view) return;
   if (attachedView === view) return;
   if (attachedView) detachActiveView();
-  if (!mainWindow.contentView.children.includes(view)) mainWindow.contentView.addChildView(view);
+  mainWindow.contentView.addChildView(view);
   attachedView = view;
-  view.setBounds(browserBounds);
+  if (view === sendingView) positionSendingView(view, true);
+  else view.setBounds(browserBounds);
   view.setVisible(true);
 }
 
@@ -270,6 +280,40 @@ function destroyView(view) {
     // Ignore debugger teardown after renderer failure.
   }
   if (!view.webContents.isDestroyed()) view.webContents.close();
+}
+
+function positionSendingView(view, visible) {
+  if (visible) {
+    view.setBounds(browserBounds);
+    return;
+  }
+  const previous = view.getBounds();
+  const { width, height } = previous.width && previous.height ? previous : browserBounds;
+  // Moving offscreen preserves the viewport while the account page is hidden.
+  view.setBounds({ width, height, x: -width - 1, y: previous.y });
+}
+
+async function withBackgroundSender(view, send) {
+  if (!mainWindow || mainWindow.isDestroyed()) throw new Error("发送窗口已关闭。");
+  const { webContents } = view;
+  sendingView = view;
+  try {
+    if (!mainWindow.contentView.children.includes(view)) mainWindow.contentView.addChildView(view);
+    positionSendingView(view, attachedView === view);
+    view.setVisible(true);
+    if (!webContents.debugger.isAttached()) webContents.debugger.attach("1.3");
+    await webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+    return await send();
+  } finally {
+    if (!webContents.isDestroyed() && webContents.debugger.isAttached()) {
+      await webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
+    }
+    sendingView = null;
+    if (!webContents.isDestroyed()) {
+      if (attachedView === view) view.setBounds(browserBounds);
+      else view.setVisible(false);
+    }
+  }
 }
 
 function registerIpcHandlers() {
@@ -307,6 +351,8 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("customers:list", () => customerStore.list());
+  ipcMain.handle("customers:list-groups", () => customerStore.listGroups());
+  ipcMain.handle("customers:change-group", (_event, action) => customerStore.changeGroup(action));
 
   ipcMain.handle("customers:download-template", async () => {
     if (!mainWindow) throw new Error("应用窗口不可用。");
@@ -347,7 +393,6 @@ function registerIpcHandlers() {
       cancelled: false,
       token,
       fileName: path.basename(filePath),
-      suggestedModel: /ford[_ -]*ranger[_ -]*t9/i.test(path.basename(filePath)) ? "Ford Ranger T9" : /jetour[_ -]*t2/i.test(path.basename(filePath)) ? "Jetour T2" : "",
       sheetName: preview.sheetName,
       candidateCount: preview.customers.length,
       invalidRows: preview.invalidRows,
@@ -355,8 +400,8 @@ function registerIpcHandlers() {
     };
   });
 
-  ipcMain.handle("customers:import", async (_event, token, model, limit) => {
-    if (typeof model !== "string" || !model.trim() || model.trim().length > 60) throw new Error("请填写导入客户所属车型，最多60字。");
+  ipcMain.handle("customers:import", async (_event, token, group, limit) => {
+    if (!customerStore.listGroups().includes(group)) throw new Error("请选择一个现有分组。");
     if (typeof token !== "string") throw new Error("客户导入请求无效。");
     const preview = pendingCustomerImports.get(token);
     if (!preview) throw new Error("导入预览已失效，请重新选择 Excel 文件。");
@@ -365,7 +410,6 @@ function registerIpcHandlers() {
     }
     pendingCustomerImports.delete(token);
     const before = customerStore.list();
-    const group = model.trim().replace(/\s+/g, " ");
     const matches = (customer, phone) => customer.phone === phone || customer.importPhones?.includes(phone);
     const seen = new Set();
     const deferredPhones = new Set();
@@ -441,13 +485,12 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("accounts:activate", (_event, id) => {
-    if (campaignService.isBusy(id)) throw new Error("该账号正在群发，请在客户页查看任务，或先暂停任务。");
     if (typeof id !== "string") throw new Error("账号编号无效。");
     const account = accountStore.get(id);
     if (activeAccountId !== id) detachActiveView();
     activeAccountId = id;
-    const view = getOrCreateAccountView(account);
-    view.setBounds(browserBounds);
+    const view = campaignService.isBusy(id) ? accountViews.get(id) : getOrCreateAccountView(account);
+    if (view && view !== sendingView) view.setBounds(browserBounds);
     attachActiveView();
     return accountStore.touch(id);
   });
@@ -467,15 +510,18 @@ function registerIpcHandlers() {
 
   ipcMain.handle("browser:set-bounds", (_event, bounds) => {
     if (!bounds || typeof bounds !== "object") throw new Error("浏览器区域无效。");
-    browserBounds = {
+    const nextBounds = {
       x: Math.max(0, Math.round(Number(bounds.x) || 0)),
       y: Math.max(0, Math.round(Number(bounds.y) || 0)),
       width: Math.max(0, Math.round(Number(bounds.width) || 0)),
       height: Math.max(0, Math.round(Number(bounds.height) || 0)),
     };
+    // A hidden renderer host reports zero bounds when changing pages.
+    if (!nextBounds.width || !nextBounds.height) return { ok: true };
+    browserBounds = nextBounds;
     if (activeAccountId) {
       const view = accountViews.get(activeAccountId);
-      if (view) view.setBounds(browserBounds);
+      if (view && (view !== sendingView || attachedView === view)) view.setBounds(browserBounds);
     }
     return { ok: true };
   });
@@ -509,7 +555,8 @@ app.whenReady().then(() => {
       const view = getOrCreateAccountView(accountStore.get(accountId));
       await view.initialLoad;
       const options = useMockBrowser ? { mockUrl: `file://${path.join(__dirname, 'mock-send.html').replace(/\\/g, '/')}`, readyTimeout: 2500, ackTimeout: 1200 } : {};
-      return sendWhatsAppMessage(view.webContents, row, onDispatch, { ...options, saveProgress });
+      return withBackgroundSender(view, () =>
+        sendWhatsAppMessage(view.webContents, row, onDispatch, { ...options, saveProgress }));
     },
     ...(useMockBrowser ? {delay: async () => {}} : {}),
     publish: job => {
@@ -520,6 +567,11 @@ app.whenReady().then(() => {
   registerIpcHandlers();
   createTray();
   createMainWindow();
+
+  // Resume previously opened sessions even when their account tabs are in the background.
+  for (const account of accountStore.list()) {
+    if (account.lastOpenedAt) getOrCreateAccountView(account);
+  }
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();

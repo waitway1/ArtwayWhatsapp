@@ -36,6 +36,24 @@ test("duplicate contacts gain model categories without losing saved details", ()
   assert.equal(store.list().length, 1);
 });
 
+test("groups persist when empty, and rename and delete preserve customer records", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "artway-groups-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "customers.json");
+  fs.writeFileSync(file, JSON.stringify({ version: 2, customers: [{ id: "legacy", name: "Legacy", models: ["Ranger", "Defender"], notes: "Saved" }] }));
+  const store = new CustomerStore(file);
+  store.changeGroup({ type: "create", name: "Empty" });
+  assert.deepEqual(new CustomerStore(file).listGroups(), ["Ranger", "Defender", "Empty"]);
+  assert.throws(() => store.changeGroup({ type: "rename", group: "Ranger", name: "Defender" }), /已存在/);
+  assert.throws(() => store.changeGroup({ type: "create", name: "未分类" }), /分组名称/);
+  store.changeGroup({ type: "rename", group: "Ranger", name: "Ranger T9" });
+  assert.deepEqual(new CustomerStore(file).list()[0].models, ["Ranger T9", "Defender"]);
+  store.changeGroup({ type: "delete", group: "Ranger T9" });
+  const reopened = new CustomerStore(file);
+  assert.deepEqual(reopened.listGroups(), ["Defender", "Empty"]);
+  assert.deepEqual(reopened.list(), [{ id: "legacy", name: "Legacy", models: ["Defender"], notes: "Saved" }]);
+});
+
 test("deleted customers stay excluded after restart and reimport, including previous numbers", () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "artway-excluded-")), "customers.json");
   const store = new CustomerStore(file);

@@ -23,7 +23,7 @@ class CampaignService {
     }
   }
   state() { this.store.pruneJobs(); return this.store.snapshot(); }
-  isBusy(accountId) { return this.running && this.job?.accountId === accountId && ['running', 'paused'].includes(this.job?.status); }
+  isBusy(accountId) { return this.running && this.job?.accountId === accountId; }
   start(input) {
     if (this.running || this.job?.status === 'paused') throw new Error('请先完成或停止当前群发任务。');
     const account = this.getAccount(input?.accountId);

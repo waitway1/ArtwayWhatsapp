@@ -1,10 +1,46 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Select, Spinner, Textarea } from '@fluentui/react-components';
 import { ArrowLeft, Send, Save, Trash2, Pause, Play, Square, MessageSquareText, ImagePlus, Paperclip, X } from 'lucide-react';
-import type { CampaignJob, Customer, MessageTemplate, MessageAttachment, SendStatus, WhatsAppAccount } from './types';
+import type { CampaignDiagnostic, CampaignJob, Customer, MessageTemplate, MessageAttachment, SendStatus, WhatsAppAccount } from './types';
 
 const statuses: Record<SendStatus, string> = { pending: '等待发送', sending: '正在发送', succeeded: '发送成功', failed: '发送失败', unconfirmed: '待核实', skipped: '已跳过', cancelled: '未发送' };
 const jobLabels: Record<CampaignJob['status'], string> = { running: '发送中', paused: '已暂停', completed: '任务完成', cancelled: '已停止', interrupted: '任务中断' };
+const diagnosticStages: Record<string, string> = {
+  attempt_started: '开始核验', current_chat_check: '检查当前会话', directory_opened: '打开联系人目录',
+  directory_query_entered: '输入搜索号码', directory_results: '检查目录结果',
+  directory_result_clickable: '联系人结果可点击', directory_chat_state: '检查搜索打开的会话',
+  directory_fallback: '切换到号码直达', direct_phone_route: '按号码打开会话', direct_chat_state: '检查直达会话',
+  contact_info_open: '打开联系人资料', contact_info_number_match: '资料号码匹配',
+  contact_info_number_unverified: '资料中未核实号码', recipient_verified: '收件人已核实',
+  contact_name_sync: '同步联系人名称', contact_name_synced: '联系人名称已同步', existing_draft: '发现未发送草稿',
+  part_preparing: '准备内容', attachment_file_found: '本地附件存在', attachment_menu_selected: '已选附件入口',
+  attachment_file_input_fallback: '通过备用入口载入附件', attachment_file_supplied: '已载入附件',
+  attachment_preview_ready: '附件预览已就绪', part_send_button_verified: '发送按钮可点击',
+  part_click_dispatched: '已执行发送点击', part_receipt_observed: '检查 WhatsApp 回执',
+  part_error: '当前项异常', attempt_error: '发送流程异常',
+  recipient_unregistered: 'WhatsApp 提示号码无效或未注册', invalid_dialog_closed: '已关闭号码提示',
+  invalid_dialog_blocking: '号码提示仍未关闭',
+};
+const diagnosticFields: Record<string, string> = {
+  queryState: '搜索号码', visibleResults: '可见结果数', hasResultTitle: '结果有名称',
+  composer: '有输入框', hasTitle: '有会话标题', titleMatches: '标题匹配', verified: '号码已核验',
+  online: '在线', login: '需要登录', invalid: '提示号码无效', part: '项', kind: '内容',
+  attempt: '尝试次数', candidates: '候选消息数', confirmed: '已确认', failed: '明确失败', reason: '原因',
+};
+const diagnosticValues: Record<string, string> = {
+  exact: '原样匹配', formatted_match: '去除格式后匹配', mismatch: '不匹配', missing: '输入框未找到',
+  no_unique_result: '无唯一结果', chat_not_ready: '会话未就绪', text: '文字', image: '图片', file: '附件',
+};
+function DiagnosticDetails({entries}: {entries: CampaignDiagnostic[]}) {
+  return <details className="bulk-diagnostics">
+    <summary>核验详情（{entries.length}）</summary>
+    <ol>{entries.map(({at, stage, detail}, index) => <li key={`${at}-${index}`}>
+      <time dateTime={at}>{new Date(at).toLocaleTimeString('zh-CN', {hour12: false})}</time>
+      {' '}{diagnosticStages[stage] || stage}
+      {Object.entries(detail).map(([key, value]) => ` · ${diagnosticFields[key] || key}${typeof value === 'boolean' ? (value ? '是' : '否') : ` ${diagnosticValues[String(value)] || value}`}`)}
+    </li>)}</ol>
+  </details>;
+}
 function recent(customer: Customer, days: number) {
   const date = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   return days > 0 && customer.contactHistory?.some(entry => (Date.parse(date) - Date.parse(entry.date)) / 86400000 < days);
@@ -63,7 +99,7 @@ export function BulkCampaignPage({ candidates, accounts, activeId, modelName, on
     mergeJob(created); setJobId(created.id); setConfirm(false);
   });
   return <section className="bulk-page" aria-label="WhatsApp群发工作区">
-    <header className="bulk-heading"><div><Button appearance="subtle" icon={<ArrowLeft size={16}/>} disabled={busy} onClick={onBack}>客户列表</Button><h1>消息群发</h1><p>{modelName === '__unclassified' ? '未分类客户' : modelName} · 选择客户，检查内容，再开始发送</p></div><span className="bulk-rule">任务可在后台继续运行</span></header>
+    <header className="bulk-heading"><div><Button appearance="subtle" icon={<ArrowLeft size={16}/>} disabled={busy} onClick={onBack}>客户列表</Button><h1>消息群发</h1><p>{modelName} · 选择客户，检查内容，再开始发送</p></div><span className="bulk-rule">任务可在后台继续运行</span></header>
     {error && <div role="alert" className="customer-inline-error">{error}</div>}{notice && <div role="status" className="customer-inline-notice">{notice}</div>}
     {loading ? <Spinner label="正在读取群发数据"/> : <div className="bulk-layout">
       <div className="bulk-editor">
@@ -106,7 +142,9 @@ export function BulkCampaignPage({ candidates, accounts, activeId, modelName, on
           }) && <Button disabled={busy} onClick={() => void action(async () => {
             mergeJob(await window.artway.controlCampaign(job.id, 'resume'));
           })}>仅重试未完成内容</Button>}
-          <div className="bulk-result-list">{job.rows.map(row=><div key={row.id} className={`bulk-result-row result-${row.status}`}><div><strong>{row.name}</strong><span>{statuses[row.status]}</span></div><small>{row.status==='succeeded' ? `${row.noCustomerContact ? '测试发送成功，未新建客户' : row.contactRecorded ? '联系次数已 +1' : '联系记录待处理'} · ${row.sentDate}` : row.reason || (row.status==='sending'?'正在等待 WhatsApp 确认':'尚未发送')}{row.status==='succeeded' && row.reason ? ` · ${row.reason}`:''}</small></div>)}</div></> : <p className="bulk-empty-results">任务开始后，这里会逐位显示发送结果。成功表示 WhatsApp 已确认发出，不代表对方已读。</p>}
+          <div className="bulk-result-list">{job.rows.map(row=><div key={row.id} className={`bulk-result-row result-${row.status}`}><div><strong>{row.name}</strong><span>{statuses[row.status]}</span></div><small>{row.status==='succeeded' ? `${row.noCustomerContact ? '测试发送成功，未新建客户' : row.contactRecorded ? '联系次数已 +1' : '联系记录待处理'} · ${row.sentDate}` : row.reason || (row.status==='sending'?'正在等待 WhatsApp 确认':'尚未发送')}{row.status==='succeeded' && row.reason ? ` · ${row.reason}`:''}</small>
+            {!!row.diagnostics?.length && <DiagnosticDetails entries={row.diagnostics}/>}
+          </div>)}</div></> : <p className="bulk-empty-results">任务开始后，这里会逐位显示发送结果。成功表示 WhatsApp 已确认发出，不代表对方已读。</p>}
           <p className="bulk-result-footnote">失败、待核实均不增加联系次数，也不会自动重发。暂停或停止在当前客户处理结束后生效。</p>
         </section>
       </aside>

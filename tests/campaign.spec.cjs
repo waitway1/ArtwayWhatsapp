@@ -65,6 +65,12 @@ test('fixed columns, persistent templates and mock success/failure/uncertainty d
   expect(results[0].jobs[0].rows.map(r=>r.status)).toEqual(['succeeded','failed','unconfirmed']);
   expect(results[1].map(c=>c.contactHistory?.length||0)).toEqual([1,0,0,0]);
   expect(results[0].jobs[0].rows[0].contactRecorded).toBe(true);
+  expect(results[0].jobs[0].rows[2].diagnostics).toEqual(expect.arrayContaining([
+    expect.objectContaining({stage: 'recipient_verified'}),
+    expect.objectContaining({stage: 'part_click_dispatched'}),
+    expect.objectContaining({stage: 'part_receipt_observed', detail: expect.objectContaining({candidates: 1, confirmed: false})}),
+    expect.objectContaining({stage: 'part_error'}),
+  ]));
   await window.getByRole('button',{name:'客户名单',exact:true}).click();
   await expect(window.getByRole('row').filter({hasText:'Alpha'})).toContainText('1 次');
   await window.getByRole('button',{name:'群发消息',exact:true}).click();
@@ -129,7 +135,33 @@ test('manual test sending supports saved images and files without creating a cus
   await page.getByRole('button',{name:'检查并发送测试',exact:true}).click();
   await expect(page.getByRole('dialog')).toContainText('只发送到测试号码 +10000000004');
   await page.getByRole('button',{name:'确认发送到测试号码',exact:true}).click();
+  const shell = await app.browserWindow(page);
+  const nativeViewBounds = () => shell.evaluate(win => {
+    const sender = win.contentView.children.find(view => view.webContents?.getURL().includes('mock-send.html'));
+    return sender?.getBounds() ?? null;
+  });
+  await expect.poll(async () => (await nativeViewBounds())?.x).toBeLessThan(0);
+  const startupBounds = await nativeViewBounds();
+  await shell.evaluate(win => win.setSize(1180, 780));
+  await page.getByRole('button',{name:'返回账号',exact:true}).click();
+  const hostBounds = () => page.locator('.browser-host.is-active').evaluate(element => {
+    const {x, y, width, height} = element.getBoundingClientRect();
+    return {x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height)};
+  });
+  await expect.poll(async () => {
+    const bounds = await nativeViewBounds();
+    return bounds && JSON.stringify(bounds) === JSON.stringify(await hostBounds());
+  }).toBe(true);
+  expect((await nativeViewBounds()).width).not.toBe(startupBounds.width);
+  await page.getByRole('button',{name:'客户名单',exact:true}).click();
+  await page.evaluate(() => Promise.all([
+    window.artway.setBrowserVisible(false),
+    window.artway.setBrowserBounds({x: 0, y: 0, width: 0, height: 0}),
+  ]));
+  await expect.poll(async () => (await nativeViewBounds())?.x).toBeLessThan(0);
+  await shell.evaluate(win => win.minimize());
   await expect.poll(()=>page.evaluate(()=>window.artway.campaignState().then(s=>s.jobs[0]?.status)),{timeout:25000}).toBe('completed');
+  await shell.evaluate(win => win.restore());
   const result=await page.evaluate(()=>window.artway.campaignState());
   expect(result.jobs[0].rows).toHaveLength(1);
   expect(result.jobs[0].rows[0].status).toBe('succeeded');

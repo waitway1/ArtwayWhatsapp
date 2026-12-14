@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Select, Spinner, Textarea, Tooltip } from "@fluentui/react-components";
 import { Download, FileSpreadsheet, Search, UsersRound, MessageSquareText, Trash2, Save, Clock3, Send } from "lucide-react";
 import { BulkCampaignPage } from "./BulkCampaignPage";
-import type { Customer, CustomerDraft, WhatsAppAccount } from "./types";
+import type { Customer, CustomerDraft, CustomerGroupAction, WhatsAppAccount } from "./types";
 
 interface Props {
   customers: Customer[]; accounts: WhatsAppAccount[]; activeId: string | null; loading: boolean;
@@ -11,7 +11,10 @@ interface Props {
 
 export function CustomerPage({ customers, accounts, activeId, loading, onImport, onCustomers, onChat }: Props) {
   const [bulkOpen, setBulkOpen] = useState(false);
-  const [modelFilter, setModelFilter] = useState("");
+  const [modelFilter, setModelFilter] = useState<string | null>(null);
+  const [savedGroups, setSavedGroups] = useState<string[]>([]);
+  const [groupAction, setGroupAction] = useState<CustomerGroupAction | null>(null);
+  const [groupError, setGroupError] = useState("");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<CustomerDraft>({ name: "", country: "" });
@@ -22,9 +25,18 @@ export function CustomerPage({ customers, accounts, activeId, loading, onImport,
   const [contactOpen, setContactOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const selected = customers.find((item) => item.id === selectedId);
-  const models = useMemo(() => [...new Set(customers.flatMap((item) => item.models || []))].sort(), [customers]);
-  const activeModel = modelFilter === "__unclassified" || models.includes(modelFilter) ? modelFilter : models[0] || "__unclassified";
-  const filtered = useMemo(() => customers.filter((item) => (activeModel === "__unclassified" ? !item.models?.length : item.models?.includes(activeModel)) && `${item.name} ${item.country} ${item.phone || ""} ${item.contact || ""} ${item.notes || ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())), [customers, query, activeModel]);
+  const models = useMemo(() => [...new Set([...savedGroups, ...customers.flatMap(item => item.models || [])])].filter(model => model !== "未分类").sort(), [customers, savedGroups]);
+  const activeModel = modelFilter === null ? models[0] || "" : models.includes(modelFilter) ? modelFilter : "";
+  const filtered = useMemo(() => customers.filter((item) => (!activeModel || item.models?.includes(activeModel)) && `${item.name} ${item.country} ${item.phone || ""} ${item.contact || ""} ${item.notes || ""}`.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())), [customers, query, activeModel]);
+  useEffect(() => {
+    let cancelled = false;
+    void window.artway.listCustomerGroups().then(groups => {
+      if (!cancelled) setSavedGroups(groups);
+    }).catch(reason => {
+      if (!cancelled) setError(reason instanceof Error ? reason.message : "无法载入分组。");
+    });
+    return () => { cancelled = true; };
+  }, [customers]);
   useEffect(() => {
     setDraft(selected ? { models: selected.models || [], name: selected.name, country: selected.country, phone: selected.phone || "", status: selected.status || "new", notes: selected.notes || "", contact: selected.contact || "" } : { name: "", country: "" });
     setError("");
@@ -36,7 +48,27 @@ export function CustomerPage({ customers, accounts, activeId, loading, onImport,
     try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : "操作失败，请重试。"); }
     finally { setBusy(false); }
   };
-  if (bulkOpen) return <BulkCampaignPage candidates={filtered} accounts={accounts} activeId={activeId} modelName={activeModel} onBack={() => setBulkOpen(false)} />;
+  const selectGroup = (group: string) => { setModelFilter(group); setSelectedId(null); };
+  const openGroupAction = (action: CustomerGroupAction) => { setGroupError(""); setGroupAction(action); };
+  const saveGroup = async () => {
+    if (!groupAction || busy) return;
+    setBusy(true);
+    setGroupError("");
+    setNotice("");
+    try {
+      const result = await window.artway.changeCustomerGroup(groupAction);
+      setSavedGroups(result.groups);
+      onCustomers(result.customers);
+      selectGroup(result.name ?? "");
+      setGroupAction(null);
+      setNotice(groupAction.type === "delete" ? "分组已删除。" : "分组已保存。");
+    } catch (reason) {
+      setGroupError(reason instanceof Error ? reason.message : "分组操作失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (bulkOpen) return <BulkCampaignPage candidates={filtered} accounts={accounts} activeId={activeId} modelName={activeModel || "全部客户"} onBack={() => setBulkOpen(false)} />;
   return <section className="customers-page" aria-label="客户管理页面">
     <div className="customers-heading">
       <div><div className="customers-eyebrow">客户工作区</div><h1>每一次联系，都有记录。</h1><p>管理客户资料与跟进进度，在账号内继续沟通。</p></div>
@@ -47,9 +79,14 @@ export function CustomerPage({ customers, accounts, activeId, loading, onImport,
     </div>
     {notice && <div className="customer-inline-notice" role="status">{notice}</div>}
     {error && <div className="customer-inline-error" role="alert">{error}</div>}
-    <nav className="customer-model-tabs" aria-label="按车型分类">
-      {models.map((model) => <Button key={model} aria-label={`筛选车型 ${model}`} aria-pressed={activeModel === model} appearance={activeModel === model ? "primary" : "subtle"} onClick={() => { setModelFilter(model); setSelectedId(null); }}>{model} <span>{customers.filter(c => c.models?.includes(model)).length}</span></Button>)}
-      <Button appearance={activeModel === "__unclassified" ? "primary" : "subtle"} aria-pressed={activeModel === "__unclassified"} onClick={() => { setModelFilter("__unclassified"); setSelectedId(null); }}>未分类 <span>{customers.filter(c => !c.models?.length).length}</span></Button>
+    <nav className="customer-model-tabs" aria-label="客户分组">
+      <Button appearance={!activeModel ? "primary" : "subtle"} aria-pressed={!activeModel} onClick={() => selectGroup("")}>全部客户</Button>
+      {models.map((model) => <Button key={model} aria-label={`筛选车型 ${model}`} aria-pressed={activeModel === model} appearance={activeModel === model ? "primary" : "subtle"} onClick={() => selectGroup(model)}>{model} <span>{customers.filter(c => c.models?.includes(model)).length}</span></Button>)}
+      <Button disabled={loading || busy || dirty} onClick={() => openGroupAction({ type: "create", name: "" })}>新建分组</Button>
+      {activeModel && <>
+        <Button appearance="subtle" disabled={loading || busy || dirty} onClick={() => openGroupAction({ type: "rename", group: activeModel, name: activeModel })}>重命名分组</Button>
+        <Button appearance="subtle" disabled={loading || busy || dirty} onClick={() => openGroupAction({ type: "delete", group: activeModel })}>删除分组</Button>
+      </>}
     </nav>
     <div className="customer-filters">
       <Input aria-label="搜索客户" contentBefore={<Search size={16} />} placeholder="搜索客户、联系人、号码或备注" value={query} onChange={(_, d) => setQuery(d.value)} />
@@ -65,7 +102,7 @@ export function CustomerPage({ customers, accounts, activeId, loading, onImport,
         <div className="customer-detail-heading"><div><small>客户详情</small><h2>{selected.name}</h2></div><Button appearance="subtle" disabled={busy} onClick={() => setSelectedId(null)}>收起</Button></div>
         <form onSubmit={(e) => { e.preventDefault(); void act(async () => { onCustomers(await window.artway.updateCustomer(selected.id, draft)); setNotice("客户资料已保存。"); }); }}>
           <Field label="客户名称" required><Input aria-label="客户名称" required maxLength={100} value={draft.name} onChange={(_, d) => setDraft({ ...draft, name: d.value })} /></Field>
-          <Field label="车型分类" hint="多个车型用逗号分隔。留空归入未分类。"><Input aria-label="车型分类" value={(draft.models || []).join(",")} onChange={(_, d) => setDraft({ ...draft, models: d.value ? d.value.split(/[,，]/) : [] })} /></Field>
+          <Field label="车型分类" hint="多个分组用逗号分隔，可留空。"><Input aria-label="车型分类" value={(draft.models || []).join(",")} onChange={(_, d) => setDraft({ ...draft, models: d.value ? d.value.split(/[,，]/) : [] })} /></Field>
           <Field label="联系人"><Input aria-label="联系人" maxLength={100} value={draft.contact || ""} onChange={(_, d) => setDraft({ ...draft, contact: d.value })} /></Field>
           <Field label="国家 / 地区"><Input aria-label="国家 / 地区" placeholder="待补充" maxLength={40} value={draft.country} onChange={(_, d) => setDraft({ ...draft, country: d.value })} /></Field>
           <Field label="WhatsApp 号码" hint="包含国际区号，例如 +61412345678"><Input aria-label="WhatsApp 号码" value={draft.phone || ""} onChange={(_, d) => setDraft({ ...draft, phone: d.value })} /></Field>
@@ -78,6 +115,26 @@ export function CustomerPage({ customers, accounts, activeId, loading, onImport,
         <div className="customer-detail-footer"><small>导入于 {new Date(selected.createdAt).toLocaleDateString("zh-CN")}</small><Button appearance="subtle" disabled={busy} icon={<Trash2 size={15} />} onClick={() => setDeleteOpen(true)}>删除客户</Button></div>
       </aside>}
     </div>
+    <Dialog open={Boolean(groupAction)} onOpenChange={(_, data) => { if (!busy && !data.open) setGroupAction(null); }}>
+      <DialogSurface>
+        {groupAction && <form onSubmit={event => { event.preventDefault(); void saveGroup(); }}>
+          <DialogBody>
+            <DialogTitle>{groupAction.type === "create" ? "新建分组" : groupAction.type === "rename" ? "重命名分组" : "删除分组？"}</DialogTitle>
+            <DialogContent>
+              {groupAction.type === "delete" ? <p>删除“{groupAction.group}”后，组内客户仍可在「全部客户」中查看，并保留其他分组。</p> :
+                <Field label="分组名称" required>
+                  <Input required maxLength={60} value={groupAction.name} onChange={(_, data) => setGroupAction({ ...groupAction, name: data.value })} />
+                </Field>}
+              {groupError && <div className="customer-inline-error" role="alert">{groupError}</div>}
+            </DialogContent>
+            <DialogActions>
+              <Button type="button" disabled={busy} onClick={() => setGroupAction(null)}>取消</Button>
+              <Button type="submit" appearance="primary" disabled={busy || (groupAction.type !== "delete" && !groupAction.name.trim())}>{groupAction.type === "delete" ? "确认删除分组" : "保存分组"}</Button>
+            </DialogActions>
+          </DialogBody>
+        </form>}
+      </DialogSurface>
+    </Dialog>
     <Dialog open={contactOpen} onOpenChange={(_, d) => !busy && setContactOpen(d.open)}><DialogSurface><DialogBody><DialogTitle>记录一次联系？</DialogTitle><DialogContent>为“{selected?.name}”增加 1 次联系，日期记录为今天。</DialogContent><DialogActions><Button disabled={busy} onClick={() => setContactOpen(false)}>取消</Button><Button appearance="primary" disabled={busy} onClick={() => selected && void act(async () => { onCustomers(await window.artway.recordCustomerContact(selected.id)); setContactOpen(false); setNotice("已记录今天的联系。"); })}>确认记录</Button></DialogActions></DialogBody></DialogSurface></Dialog>
     <Dialog open={deleteOpen} onOpenChange={(_, d) => !busy && setDeleteOpen(d.open)}><DialogSurface><DialogBody><DialogTitle>删除客户？</DialogTitle><DialogContent>将删除“{selected?.name}”的本地资料，并在后续导入中自动跳过该客户。WhatsApp 聊天记录不受影响。</DialogContent><DialogActions><Button disabled={busy} onClick={() => setDeleteOpen(false)}>取消</Button><Button appearance="primary" disabled={busy} onClick={() => selected && void act(async () => { onCustomers(await window.artway.removeCustomer(selected.id)); setDeleteOpen(false); setSelectedId(null); })}>确认删除</Button></DialogActions></DialogBody></DialogSurface></Dialog>
   </section>;

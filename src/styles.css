@@ -619,6 +619,9 @@ select {
 .bulk-result-row strong { overflow-wrap: anywhere; font-weight: 600; }
 .bulk-result-row span { flex-shrink: 0; color: var(--muted); font-size: 11px; }
 .bulk-result-row small { display: block; color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 5px; }
+.bulk-diagnostics { margin-top: 6px; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.bulk-diagnostics summary { cursor: pointer; }
+.bulk-diagnostics ol { margin: 6px 0 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .bulk-result-row.result-succeeded span { color: var(--accent); }
 .bulk-result-row.result-failed span, .bulk-result-row.result-unconfirmed span { color: var(--danger-text); }
 .bulk-result-footnote, .bulk-empty-results { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.7; }

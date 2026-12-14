@@ -23,6 +23,10 @@ export interface WhatsAppAccount {
 
 export type CustomerStatus = "new" | "contacted" | "replied" | "won" | "archived";
 export interface CustomerDraft { models?: string[]; name: string; country: string; phone?: string; contact?: string; status?: CustomerStatus; notes?: string; }
+export type CustomerGroupAction =
+  | { type: "create"; name: string }
+  | { type: "rename"; group: string; name: string }
+  | { type: "delete"; group: string };
 export interface Customer {
   contactHistory?: Array<{ id: string; date: string }>;
   models?: string[];
@@ -47,7 +51,6 @@ export interface CustomerImportSelection {
   cancelled: boolean;
   token?: string;
   fileName?: string;
-  suggestedModel?: string;
   sheetName?: string;
   candidateCount?: number;
   invalidRows?: number;
@@ -99,6 +102,8 @@ export interface ArtwayApi {
   openCustomerChat: (id: string, accountId: string) => Promise<{ ok: true }>;
   downloadCustomerTemplate: () => Promise<{ cancelled: boolean; filePath?: string }>;
   listCustomers: () => Promise<Customer[]>;
+  listCustomerGroups: () => Promise<string[]>;
+  changeCustomerGroup: (action: CustomerGroupAction) => Promise<{ groups: string[]; customers: Customer[]; name: string | null }>;
   selectCustomerExcel: () => Promise<CustomerImportSelection>;
   importCustomers: (token: string, model: string, limit?: number) => Promise<CustomerImportResult>;
   reloadActiveAccount: () => Promise<{ ok: true }>;
@@ -110,7 +115,8 @@ export interface ArtwayApi {
 export interface MessageAttachment { id: string; name: string; kind: "image" | "file"; size: number; previewUrl?: string; }
 export interface MessageTemplate { attachmentIds?: string[]; id: string; name: string; body: string; updatedAt: string; }
 export type SendStatus = 'pending' | 'sending' | 'succeeded' | 'failed' | 'unconfirmed' | 'skipped' | 'cancelled';
-export interface CampaignRow { dispatched?: boolean; resumeRetried?: boolean; partProgress?: Record<string, {status: string}>; id: string; customerId: string | null; noCustomerContact?: boolean; name: string; country: string; phone: string; message: string; status: SendStatus; reason: string; sentDate?: string; contactRecorded?: boolean; }
+export interface CampaignDiagnostic { at: string; stage: string; detail: Record<string, string | number | boolean>; }
+export interface CampaignRow { dispatched?: boolean; resumeRetried?: boolean; partProgress?: Record<string, {status: string}>; diagnostics?: CampaignDiagnostic[]; id: string; customerId: string | null; noCustomerContact?: boolean; name: string; country: string; phone: string; message: string; status: SendStatus; reason: string; sentDate?: string; contactRecorded?: boolean; }
 export interface CampaignJob { id: string; title: string; accountId: string; accountName: string; body: string; cooldownDays: number; intervalSeconds: number; status: 'running' | 'paused' | 'completed' | 'cancelled' | 'interrupted'; createdAt: string; rows: CampaignRow[]; }
 export interface CampaignState { templates: MessageTemplate[]; jobs: CampaignJob[]; }
 

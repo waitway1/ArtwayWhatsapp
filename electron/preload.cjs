@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld("artway", {
   openCustomerChat: (id, accountId) => ipcRenderer.invoke("customers:open-chat", id, accountId),
   downloadCustomerTemplate: () => ipcRenderer.invoke("customers:download-template"),
   listCustomers: () => ipcRenderer.invoke("customers:list"),
+  listCustomerGroups: () => ipcRenderer.invoke("customers:list-groups"),
+  changeCustomerGroup: (action) => ipcRenderer.invoke("customers:change-group", action),
   selectCustomerExcel: () => ipcRenderer.invoke("customers:select-excel"),
   importCustomers: (token, model, limit) => ipcRenderer.invoke("customers:import", token, model, limit),
   reloadActiveAccount: () => ipcRenderer.invoke("browser:reload"),

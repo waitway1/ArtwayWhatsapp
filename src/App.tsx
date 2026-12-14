@@ -171,6 +171,7 @@ export function App() {
         width: Math.max(0, Math.round(rect.width)),
         height: Math.max(0, Math.round(rect.height)),
       };
+      if (!bounds.width || !bounds.height) return;
       void window.artway.setBrowserBounds(bounds);
     };
 
@@ -510,6 +511,9 @@ function CustomerDirectoryDialog({
   onImport,
 }: CustomerDirectoryDialogProps) {
   const [model, setModel] = useState("");
+  const [groups, setGroups] = useState<string[]>([]);
+  const [loadingGroups, setLoadingGroups] = useState(false);
+  const [groupError, setGroupError] = useState("");
   const [quantity, setQuantity] = useState("");
   const [preview, setPreview] = useState<CustomerImportSelection | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
@@ -519,7 +523,20 @@ function CustomerDirectoryDialog({
       setPreview(null);
       setModel("");
       setSummary(null);
+      return;
     }
+    let cancelled = false;
+    setGroups([]);
+    setGroupError("");
+    setLoadingGroups(true);
+    void window.artway.listCustomerGroups().then(items => {
+      if (!cancelled) setGroups(items.sort((a, b) => a.localeCompare(b)));
+    }).catch(reason => {
+      if (!cancelled) setGroupError(reason instanceof Error ? reason.message : "分组载入失败，请重新打开导入窗口。");
+    }).finally(() => {
+      if (!cancelled) setLoadingGroups(false);
+    });
+    return () => { cancelled = true; };
   }, [open]);
 
   const [importError, setImportError] = useState("");
@@ -527,7 +544,7 @@ function CustomerDirectoryDialog({
   const selectExcel = () => {
     setPreview(null); setSummary(null); setImportError("");
     void onSelectExcel().then((selection) => {
-      if (!selection.cancelled) { setQuantity(""); setPreview(selection); if (selection.suggestedModel) setModel(selection.suggestedModel); }
+      if (!selection.cancelled) { setQuantity(""); setPreview(selection); }
     }).catch((reason) => setImportError(reason instanceof Error ? reason.message : "上传失败，请重试。"));
   };
 
@@ -535,9 +552,9 @@ function CustomerDirectoryDialog({
   const validQuantity = limit === undefined || (/^\d+$/.test(quantity) && limit >= 1 && limit <= (preview?.candidateCount ?? 0));
 
   const importPreview = () => {
-    if (!preview?.token || !model.trim() || !validQuantity) return;
+    if (!preview?.token || !groups.includes(model) || !validQuantity) return;
     setImportError("");
-    void onImport(preview.token, model.trim(), limit).then((report) => {
+    void onImport(preview.token, model, limit).then((report) => {
       setSummary(`已添加 ${report.created} 位客户，跳过 ${report.skippedDuplicate} 条重复号码。${report.skippedDeleted ? ` 已跳过 ${report.skippedDeleted} 位已删除客户。` : ""}${report.updatedCategories ? ` 已为 ${report.updatedCategories} 位已有客户补充车型分类。` : ""}${report.deferredCount ? ` ${report.deferredCount} 位客户留待下次导入。` : ""}${report.markedRow ? ` 已在原表 D${report.markedRow} 标红本次进度。` : report.markError ? ` 客户已导入，但原表进度标记失败，请确认表格已关闭：${report.markError}` : ""}`);
       setPreview(null);
     }).catch((reason) => { setPreview(null); setImportError(reason instanceof Error ? reason.message : "导入失败，请重新上传。"); });
@@ -564,8 +581,13 @@ function CustomerDirectoryDialog({
               </Button>
             </div>
 
-            <Field label="所属车型" required hint="整批客户归入此车型；同一客户可属于多个车型。">
-              <Input aria-label="所属车型" value={model} maxLength={60} placeholder="例如 Ford Ranger T9 或 Jetour T2" disabled={busy} onChange={(_, data) => setModel(data.value)} />
+            <Field label="导入分组" required
+              hint={groups.length ? "本次导入的客户将加入所选分组。" : !loadingGroups && !groupError ? "请先在客户名单中新建分组。" : undefined}
+              validationState={groupError ? "error" : "none"} validationMessage={groupError}>
+              <Select aria-label="导入分组" value={model} disabled={busy || loadingGroups || !groups.length} onChange={(_, data) => setModel(data.value)}>
+                <option value="" disabled>{loadingGroups ? "正在载入分组…" : "请选择分组"}</option>
+                {groups.map(group => <option key={group} value={group}>{group}</option>)}
+              </Select>
             </Field>
             {preview && (
               <section className="customer-import-preview" aria-label="客户导入预览">
@@ -605,7 +627,7 @@ function CustomerDirectoryDialog({
               <Button
                 appearance="primary"
                 icon={busy ? <Spinner size="tiny" /> : <FileSpreadsheet size={16} />}
-                disabled={busy || !model.trim() || !validQuantity}
+                disabled={busy || !groups.includes(model) || !validQuantity}
                 onClick={importPreview}
               >
                 {limit === undefined ? `确认导入 ${preview.candidateCount} 条` : `确认导入最多 ${limit} 位`}

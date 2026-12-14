@@ -14,6 +14,30 @@ class CustomerStore {
     return this.customers.map((customer) => structuredClone(customer));
   }
 
+  listGroups() {
+    return [...new Set([...(this.document.groups || []), ...this.customers.flatMap(customer => customer.models || [])])].filter(group => group !== "未分类");
+  }
+
+  changeGroup(action) {
+    const groups = this.listGroups();
+    const { type, group } = action;
+    const name = type === "delete" ? null : validateValue(action.name, "分组名称", 60);
+    if (name && (name === "未分类" || /[,，]/.test(name))) throw new Error("分组名称不能为“未分类”或包含逗号。");
+    if (name && name !== group && groups.includes(name)) throw new Error("该分组已存在。");
+    if (type === "create") {
+      this.#commit(this.customers, this.deletedCustomers, [...groups, name]);
+    } else if (type === "rename" || type === "delete") {
+      if (!groups.includes(group)) throw new Error("分组不存在。");
+      const customers = this.customers.map(customer => customer.models?.includes(group)
+        ? { ...customer, models: customer.models.flatMap(model => model === group ? (name ? [name] : []) : [model]) }
+        : customer);
+      this.#commit(customers, this.deletedCustomers, groups.flatMap(model => model === group ? (name ? [name] : []) : [model]));
+    } else {
+      throw new Error("分组操作无效。");
+    }
+    return { groups: this.listGroups(), customers: this.list(), name };
+  }
+
   createMany(drafts) {
     if (!Array.isArray(drafts) || drafts.length === 0) throw new Error("没有可导入的客户记录。");
     const incoming = drafts.map(createCustomer);
@@ -87,8 +111,8 @@ class CustomerStore {
     } catch (error) { throw new Error(`客户名单文件无法读取: ${error.message}`); }
   }
 
-  #commit(customers, deletedCustomers = this.deletedCustomers) {
-    const document = { ...this.document, version: 2, customers, deletedCustomers };
+  #commit(customers, deletedCustomers = this.deletedCustomers, groups = this.listGroups()) {
+    const document = { ...this.document, version: 2, customers, deletedCustomers, groups };
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const temporaryPath = `${this.filePath}.tmp`;
     fs.writeFileSync(temporaryPath, JSON.stringify(document, null, 2), "utf8");
@@ -145,7 +169,7 @@ function normalizePhone(value) {
 function normalizeModels(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !item.trim() || item.trim().length > 60)) throw new Error("车型分类无效，每个车型名称最多60字。");
-  return [...new Set(value.map((item) => item.trim().replace(/\s+/g, " ")))];
+  return [...new Set(value.map((item) => item.trim().replace(/\s+/g, " ")))].filter(model => model !== "未分类");
 }
 
 module.exports = { CustomerStore, createCustomer };
