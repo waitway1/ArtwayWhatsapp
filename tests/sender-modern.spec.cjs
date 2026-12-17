@@ -187,7 +187,12 @@ test('waits for the new photo send button to become clickable', async () => {
   } finally { await app.close(); }
 });
 
-test('verifies an Argentine mobile number in contact info after a directory search', async () => {
+for (const [country, phone, profileNumber] of [
+  ['Argentine', '543515550100', '+54 9 351 555-0100'],
+  ['Brazilian current-format', '5585995550100', '+55 85 9555-0100'],
+  ['Brazilian legacy-format', '558595550100', '+55 85 99555-0100'],
+]) {
+test(`verifies a ${country} mobile number in contact info after a directory search`, async () => {
   const root = path.resolve(__dirname, '..');
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'artway-argentine-mobile-'));
   const app = await _electron.launch({
@@ -208,11 +213,11 @@ test('verifies an Argentine mobile number in contact info after a directory sear
         onclick="document.querySelector('#info').hidden = false">Business name</button></header>
         <footer><div role="textbox" contenteditable="true"></div></footer></div>
       <div id="info" data-testid="drawer-right" hidden>
-        <div>+54 9 351 555-0100</div>
+        <div>${profileNumber}</div>
         <button aria-label="Close" onclick="this.parentElement.hidden = true">Close</button>
       </div>
     `);
-    const result = await app.evaluate(async ({app, BrowserWindow}) => {
+    const result = await app.evaluate(async ({app, BrowserWindow}, phone) => {
       const sender = process.mainModule.require(app.getAppPath() + '/electron/lib/whatsapp-sender.cjs');
       const web = BrowserWindow.getAllWindows()[0].webContents;
       return sender.prepareRecipient({
@@ -220,12 +225,13 @@ test('verifies an Argentine mobile number in contact info after a directory sear
         isDestroyed: () => web.isDestroyed(),
         insertText: value => web.insertText(value),
         loadURL: () => { throw new Error('Unexpected navigation outside the directory search'); },
-      }, '543515550100', {readyTimeout: 3000});
-    });
-    expect(result).toEqual({phone: '543515550100', title: 'Business name', headerId: ''});
+      }, phone, {readyTimeout: 3000});
+    }, phone);
+    expect(result).toEqual({phone, title: 'Business name', headerId: ''});
     await expect(page.locator('#info')).toBeHidden();
   } finally { await app.close(); }
 });
+}
 
 for (const searchValue of ['18764692701', '1(876)4692701', '+1 876-469-2701']) {
 test(`accepts a WhatsApp search field displaying the example as ${searchValue}`, async () => {

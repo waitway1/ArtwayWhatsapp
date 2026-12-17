@@ -1,13 +1,14 @@
 {
   "name": "artway-whatsapp",
-  "version": "0.1.5",
+  "version": "1.0.0",
   "description": "WhatsApp 多账号与客户消息管理桌面软件",
   "author": "Artway",
   "main": "electron/main.cjs",
   "private": true,
   "scripts": {
-    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
+    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 node run.cjs\"",
     "dev:ui": "vite --host 127.0.0.1",
+    "start": "npm run build && node run.cjs",
     "test": "node --test electron/**/*.test.cjs",
     "test:cdp": "node tests/cdp-smoke.cjs",
     "test:packaged": "npx playwright test tests/packaged.spec.cjs",
@@ -32,8 +33,6 @@
     "typescript": "^5.9.2",
     "vite": "^7.1.5",
     "wait-on": "^8.0.4",
-    "@fluentui/react-components": "^9.74.4",
-    "lucide-react": "^0.548.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1"
   },

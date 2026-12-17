@@ -1,5 +1,7 @@
 const path = require("node:path");
 const fs = require("node:fs/promises");
+const fsSync = require("node:fs");
+const XLSX = require("xlsx");
 const {
   app,
   BrowserWindow,
@@ -9,6 +11,7 @@ const {
   WebContentsView,
   Tray,
   Menu,
+  shell,
 } = require("electron");
 const { randomUUID } = require("node:crypto");
 const { AccountStore } = require("./lib/account-store.cjs");
@@ -20,15 +23,69 @@ const { CampaignStore } = require("./lib/campaign-store.cjs");
 const { CampaignService } = require("./lib/campaign-service.cjs");
 const { sendWhatsAppMessage } = require("./lib/whatsapp-sender.cjs");
 const { AttachmentStore } = require("./lib/message-attachments.cjs");
-const { build: { appId } } = require("../package.json");
+const { build } = require("../package.json");
+// electron-builder 会精简 asar 内的 package.json（移除 build 字段），故需兜底
+const appId = build?.appId || "com.artway.whatsapp";
 
 const WHATSAPP_URL = "https://web.whatsapp.com/";
 const MOCK_URL = `file://${path.join(__dirname, "mock-account.html").replace(/\\/g, "/")}`;
 const APP_ICON = path.join(__dirname, "assets", "artway-whatsapp.ico");
 const useMockBrowser = process.env.ARTWAY_MOCK_BROWSER === "1";
 
+// 主应用程序沿用 Electron 默认 userData（%APPDATA%/artway-whatsapp），
+// 保证 0.1.5 已有的账号 / 客户 / 模板 / 设置在升级到 1.0.0 后继续可见。
 if (process.env.ARTWAY_USER_DATA_DIR) {
   app.setPath("userData", path.resolve(process.env.ARTWAY_USER_DATA_DIR));
+}
+
+const settingsFile = () => path.join(app.getPath("userData"), "settings.json");
+const logDirectory = () => path.join(app.getPath("userData"), "logs");
+
+function log(level, ...parts) {
+  const text = parts.map((part) => part instanceof Error ? (part.stack || part.message)
+    : typeof part === "string" ? part : JSON.stringify(part)).join(" ");
+  try {
+    const dir = logDirectory();
+    fsSync.mkdirSync(dir, { recursive: true });
+    fsSync.appendFileSync(path.join(dir, `${new Date().toISOString().slice(0, 10)}.log`),
+      `[${new Date().toISOString()}] [${level}] ${text}\n`, "utf8");
+  } catch { /* 日志写入失败不影响主流程 */ }
+  if (level === "ERROR") console.error(text);
+  else if (level === "WARN") console.warn(text);
+}
+
+function readSettings() {
+  try {
+    const data = JSON.parse(fsSync.readFileSync(settingsFile(), "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch { return {}; }
+}
+function writeSettings(next) {
+  try {
+    const file = settingsFile();
+    fsSync.mkdirSync(path.dirname(file), { recursive: true });
+    fsSync.writeFileSync(`${file}.tmp`, JSON.stringify(next, null, 2), "utf8");
+    fsSync.renameSync(`${file}.tmp`, file);
+  } catch (error) { log("WARN", "设置保存失败", error); }
+}
+
+// 统一包装 IPC：任何失败都落盘到运行日志，便于打包后排查
+function handle(channel, fn) {
+  // 用索引形式注册，避免下方批量替换时命中自身
+  ipcMain["handle"](channel, async (...args) => {
+    try { return await fn(...args); }
+    catch (error) { log("ERROR", `IPC ${channel} 失败`, error); throw error; }
+  });
+}
+
+function openExternalSafely(targetUrl) {
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== "https:") return false;
+    void shell.openExternal(parsed.href);
+    log("INFO", `打开外部链接 ${parsed.hostname}`);
+    return true;
+  } catch { return false; }
 }
 
 if (process.platform === "win32") app.setAppUserModelId(appId);
@@ -68,9 +125,14 @@ function showMainWindow() {
 
 function createTray() {
   tray = new Tray(APP_ICON);
-  tray.setToolTip('ArtwayWhatsapp');
+  tray.setToolTip("ArtwayWhatsapp");
   trayMenu = Menu.buildFromTemplate([
     { label: '打开 ArtwayWhatsapp', click: showMainWindow },
+    { type: 'separator' },
+    { label: '打开运行日志', click: () => {
+      fsSync.mkdirSync(logDirectory(), { recursive: true });
+      void shell.openPath(logDirectory());
+    } },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() },
   ]);
@@ -80,13 +142,18 @@ function createTray() {
 }
 
 function createMainWindow() {
+  const saved = readSettings();
+  const bounds = saved.bounds && Number.isFinite(saved.bounds.width) && Number.isFinite(saved.bounds.height)
+    ? saved.bounds : null;
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
-    minWidth: 920,
+    width: bounds?.width ?? 1360,
+    height: bounds?.height ?? 860,
+    x: Number.isFinite(bounds?.x) ? bounds.x : undefined,
+    y: Number.isFinite(bounds?.y) ? bounds.y : undefined,
+    minWidth: 800,
     minHeight: 640,
     show: false,
-    backgroundColor: "#f3f4f6",
+    backgroundColor: "#fdfdfc",
     title: "ArtwayWhatsapp",
     icon: APP_ICON,
     autoHideMenuBar: true,
@@ -108,6 +175,18 @@ function createMainWindow() {
     mainWindow.webContents.once("did-finish-load", showStartup);
     startupShowTimer = setTimeout(showStartup, 2500);
   }
+  const saveBounds = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const next = readSettings();
+    next.bounds = mainWindow.getNormalBounds();
+    next.maximized = mainWindow.isMaximized();
+    writeSettings(next);
+  };
+  for (const event of ["resized", "moved", "maximize", "unmaximize"]) mainWindow.on(event, saveBounds);
+  mainWindow.on("close", saveBounds);
+  if (saved.maximized) mainWindow.maximize();
+  log("INFO", "主窗口已创建", `${bounds?.width ?? 1360}x${bounds?.height ?? 860}`);
+
   mainWindow.on("close", (event) => {
     if (!isQuitting && tray && !tray.isDestroyed()) {
       event.preventDefault();
@@ -212,9 +291,11 @@ function getOrCreateAccountView(account) {
   });
   view.setBackgroundColor("#f7f7f8");
   view.setBounds(browserBounds);
-  view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  view.webContents.setWindowOpenHandler(({ url }) => { openExternalSafely(url); return { action: "deny" }; });
   view.webContents.on("will-navigate", (event, targetUrl) => {
-    if (!isAllowedNavigation(targetUrl)) event.preventDefault();
+    if (isAllowedNavigation(targetUrl)) return;
+    event.preventDefault();
+    openExternalSafely(targetUrl);
   });
   view.webContents.on("did-start-loading", () => emitStatus(account.id, "loading"));
   view.webContents.on("did-finish-load", () => {
@@ -228,7 +309,7 @@ function getOrCreateAccountView(account) {
   });
   view.webContents.on("console-message", (_event, level, message, line, sourceId) => {
     if (level < 3) return;
-    console.warn(`[ArtwayWhatsapp:${account.id}] WhatsApp 页面脚本错误：${message}（${sourceId}:${line}）`);
+    log("WARN", `账号 ${account.id} WhatsApp 页面脚本错误：${message}（${sourceId}:${line}）`);
   });
   view.webContents.on("render-process-gone", (_event, details) => {
     view.needsRecovery = true;
@@ -316,11 +397,30 @@ async function withBackgroundSender(view, send) {
   }
 }
 
+function pruneUnusedAttachments() {
+  const state = campaignService.state();
+  const keep = new Set([
+    ...state.templates.flatMap((template) => template.attachmentIds || []),
+    ...state.jobs.flatMap((job) => (job.attachments || [])
+      .map((attachment) => typeof attachment === "string" ? attachment : attachment?.id).filter(Boolean)),
+  ]);
+  const removed = attachmentStore.prune(keep);
+  if (removed) log("INFO", `已清理 ${removed} 项未引用附件`);
+  return removed;
+}
+
 function registerIpcHandlers() {
-  ipcMain.handle("campaigns:state", () => campaignService.state());
-  ipcMain.handle("campaigns:save-template", (_event, input) => campaignService.store.saveTemplate({...input,attachments:attachmentStore.resolveMany(input.attachmentIds)}));
-  ipcMain.handle("campaigns:attachments", (_event, ids) => attachmentStore.resolveMany(ids));
-  ipcMain.handle("campaigns:add-attachments", async (_event, kind) => {
+  handle("settings:get", () => readSettings());
+  handle("settings:set", (_event, patch) => {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("设置内容无效。");
+    const next = { ...readSettings(), ...patch };
+    writeSettings(next);
+    return next;
+  });
+  handle("campaigns:state", () => campaignService.state());
+  handle("campaigns:save-template", (_event, input) => campaignService.store.saveTemplate({...input,attachments:attachmentStore.resolveMany(input.attachmentIds)}));
+  handle("campaigns:attachments", (_event, ids) => attachmentStore.resolveMany(ids));
+  handle("campaigns:add-attachments", async (_event, kind) => {
     if(!['image','file'].includes(kind))throw new Error('附件类型无效。');
     const fixture=useMockBrowser && process.env.ARTWAY_ATTACHMENT_FILE;
     const selection=fixture ? {canceled:false,filePaths:[fixture]} : await dialog.showOpenDialog(mainWindow,{title:kind==='image'?'添加图片':'添加附件',properties:['openFile','multiSelections'],filters:kind==='image'?[{name:'图片',extensions:['png','jpg','jpeg','webp','gif']}]:[{name:'文件',extensions:['*']}]});
@@ -328,15 +428,19 @@ function registerIpcHandlers() {
     if(selection.filePaths.length>10)throw new Error('每次最多添加10个文件。');
     return selection.filePaths.map(file=>attachmentStore.importFile(file,kind));
   });
-  ipcMain.handle("campaigns:remove-template", (_event, id) => { campaignService.store.removeTemplate(id); return campaignService.state(); });
-  ipcMain.handle("campaigns:start", (_event, input) => campaignService.start({...input,attachments:attachmentStore.resolveMany(input.attachmentIds).map(({previewUrl,...attachment})=>attachment)}));
-  ipcMain.handle("campaigns:control", (_event, id, action) => campaignService.control(id, action));
-  ipcMain.handle("accounts:list", () => accountStore.list());
+  handle("campaigns:remove-template", (_event, id) => {
+    campaignService.store.removeTemplate(id);
+    pruneUnusedAttachments();
+    return campaignService.state();
+  });
+  handle("campaigns:start", (_event, input) => campaignService.start({...input,attachments:attachmentStore.resolveMany(input.attachmentIds).map(({previewUrl,...attachment})=>attachment)}));
+  handle("campaigns:control", (_event, id, action) => campaignService.control(id, action));
+  handle("accounts:list", () => accountStore.list());
 
-  ipcMain.handle("customers:update", (_event, id, draft) => customerStore.update(id, draft));
-  ipcMain.handle("customers:record-contact", (_event, id) => customerStore.recordContact(id));
-  ipcMain.handle("customers:remove", (_event, id) => customerStore.remove(id));
-  ipcMain.handle("customers:open-chat", async (_event, id, accountId) => {
+  handle("customers:update", (_event, id, draft) => customerStore.update(id, draft));
+  handle("customers:record-contact", (_event, id) => customerStore.recordContact(id));
+  handle("customers:remove", (_event, id) => customerStore.remove(id));
+  handle("customers:open-chat", async (_event, id, accountId) => {
     if (campaignService.isBusy(accountId)) throw new Error("该账号正在群发，请先暂停或停止任务。");
     const customer = customerStore.list().find((item) => item.id === id);
     if (!customer || !/^[1-9]\d{6,14}$/.test(customer.phone || "")) throw new Error("请先保存有效的 WhatsApp 号码。");
@@ -350,11 +454,11 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  ipcMain.handle("customers:list", () => customerStore.list());
-  ipcMain.handle("customers:list-groups", () => customerStore.listGroups());
-  ipcMain.handle("customers:change-group", (_event, action) => customerStore.changeGroup(action));
+  handle("customers:list", () => customerStore.list());
+  handle("customers:list-groups", () => customerStore.listGroups());
+  handle("customers:change-group", (_event, action) => customerStore.changeGroup(action));
 
-  ipcMain.handle("customers:download-template", async () => {
+  handle("customers:download-template", async () => {
     if (!mainWindow) throw new Error("应用窗口不可用。");
     const result = process.env.ARTWAY_TEMPLATE_SAVE_PATH
       ? { canceled: false, filePath: process.env.ARTWAY_TEMPLATE_SAVE_PATH }
@@ -370,7 +474,38 @@ function registerIpcHandlers() {
     return { cancelled: false, filePath: result.filePath };
   });
 
-  ipcMain.handle("customers:select-excel", async () => {
+  handle("customers:export", async () => {
+    if (!mainWindow) throw new Error("应用窗口不可用。");
+    const result = process.env.ARTWAY_EXPORT_SAVE_PATH
+      ? { canceled: false, filePath: process.env.ARTWAY_EXPORT_SAVE_PATH }
+      : await dialog.showSaveDialog(mainWindow, {
+        title: "导出客户资料",
+        defaultPath: path.join(app.getPath("downloads"), `客户导出-${new Date().toISOString().slice(0, 10)}.xlsx`),
+        filters: [{ name: "Excel 工作簿", extensions: ["xlsx"] }],
+      });
+    if (result.canceled || !result.filePath) return { cancelled: true };
+    const statusText = { new: "未联系", contacted: "已联系", replied: "已回复", won: "已成交", archived: "已归档" };
+    const rows = customerStore.list();
+    const headers = ["客户名称", "国家", "WhatsApp 号码", "邮箱 / 联系人", "状态", "分组",
+      "联系次数", "最近联系", "备注", "创建时间"];
+    const body = rows.map((customer) => [
+      customer.name || "", customer.country || "", customer.phone ? `+${customer.phone}` : "",
+      customer.contact || "", statusText[customer.status] || customer.status || "",
+      (customer.models || []).join(", "), customer.contactHistory?.length || 0,
+      customer.contactHistory?.length ? customer.contactHistory[customer.contactHistory.length - 1].date : "",
+      customer.notes || "", customer.createdAt || "",
+    ]);
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...body]);
+    sheet["!cols"] = [{ wch: 28 }, { wch: 14 }, { wch: 18 }, { wch: 28 }, { wch: 12 },
+      { wch: 24 }, { wch: 10 }, { wch: 14 }, { wch: 40 }, { wch: 22 }];
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "客户名单");
+    await fs.writeFile(result.filePath, XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }));
+    log("INFO", `导出客户 ${rows.length} 条 → ${result.filePath}`);
+    return { cancelled: false, filePath: result.filePath, count: rows.length };
+  });
+
+  handle("customers:select-excel", async () => {
     if (!mainWindow) throw new Error("应用窗口不可用。");
     const fixturePath = process.env.ARTWAY_CUSTOMER_EXCEL;
     const selection = fixturePath
@@ -400,7 +535,7 @@ function registerIpcHandlers() {
     };
   });
 
-  ipcMain.handle("customers:import", async (_event, token, group, limit) => {
+  handle("customers:import", async (_event, token, group, limit) => {
     if (!customerStore.listGroups().includes(group)) throw new Error("请选择一个现有分组。");
     if (typeof token !== "string") throw new Error("客户导入请求无效。");
     const preview = pendingCustomerImports.get(token);
@@ -449,7 +584,7 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle("accounts:create", (_event, input) => {
+  handle("accounts:create", (_event, input) => {
     if (!input || typeof input !== "object") throw new Error("账号资料无效。");
     return accountStore.create({
       name: input.name,
@@ -462,12 +597,12 @@ function registerIpcHandlers() {
     });
   });
 
-  ipcMain.handle("accounts:rename", (_event, input) => {
+  handle("accounts:rename", (_event, input) => {
     if (!input || typeof input.id !== "string") throw new Error("账号资料无效。");
     return accountStore.rename(input.id, input.name);
   });
 
-  ipcMain.handle("accounts:remove", async (_event, id) => {
+  handle("accounts:remove", async (_event, id) => {
     if (campaignService.isBusy(id) || (campaignService.job?.accountId === id && campaignService.job.status === 'paused')) throw new Error("请先停止该账号的群发任务再删除账号。");
     if (typeof id !== "string") throw new Error("账号编号无效。");
     if (activeAccountId === id) detachActiveView();
@@ -484,7 +619,7 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  ipcMain.handle("accounts:activate", (_event, id) => {
+  handle("accounts:activate", (_event, id) => {
     if (typeof id !== "string") throw new Error("账号编号无效。");
     const account = accountStore.get(id);
     if (activeAccountId !== id) detachActiveView();
@@ -495,7 +630,7 @@ function registerIpcHandlers() {
     return accountStore.touch(id);
   });
 
-  ipcMain.handle("browser:reload", () => {
+  handle("browser:reload", () => {
     if (campaignService.isBusy(activeAccountId)) throw new Error("该账号正在群发，请先暂停任务。");
     if (!activeAccountId) throw new Error("请先选择一个账号。");
     const view = accountViews.get(activeAccountId);
@@ -508,7 +643,7 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  ipcMain.handle("browser:set-bounds", (_event, bounds) => {
+  handle("browser:set-bounds", (_event, bounds) => {
     if (!bounds || typeof bounds !== "object") throw new Error("浏览器区域无效。");
     const nextBounds = {
       x: Math.max(0, Math.round(Number(bounds.x) || 0)),
@@ -526,7 +661,7 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  ipcMain.handle("browser:set-visible", (_event, visible) => {
+  handle("browser:set-visible", (_event, visible) => {
     browserVisible = Boolean(visible);
     if (browserVisible) attachActiveView();
     else detachActiveView();
@@ -567,6 +702,8 @@ app.whenReady().then(() => {
   registerIpcHandlers();
   createTray();
   createMainWindow();
+  log("INFO", "应用已启动", `版本 ${app.getVersion()}`);
+  pruneUnusedAttachments();
 
   // Resume previously opened sessions even when their account tabs are in the background.
   for (const account of accountStore.list()) {

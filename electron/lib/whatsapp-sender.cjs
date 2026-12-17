@@ -235,6 +235,9 @@ function phoneAliases(phone) {
   // Argentine mobile numbers may be listed without the international mobile prefix 9.
   if (/^54[1-3]\d{9}$/.test(phone)) aliases.push('549' + phone.slice(2));
   else if (/^549[1-3]\d{9}$/.test(phone)) aliases.push('54' + phone.slice(3));
+  // Brazilian WhatsApp contacts may display either mobile format.
+  if (/^55[1-9]\d9[6-9]\d{7}$/.test(phone)) aliases.push(phone.slice(0, 4) + phone.slice(5));
+  else if (/^55[1-9]\d[6-9]\d{7}$/.test(phone)) aliases.push(phone.slice(0, 4) + '9' + phone.slice(4));
   return aliases;
 }
 

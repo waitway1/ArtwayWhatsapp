@@ -34,5 +34,18 @@ class AttachmentStore {
     if(!Array.isArray(ids)||ids.length>10)throw new Error('每次最多添加10个图片或附件。');
     return [...new Set(ids)].map(id=>this.resolve(id));
   }
+  // 清理不再被任何模板或群发任务引用的附件文件（启动时与删除模板后调用）
+  prune(keepIds=new Set()) {
+    if(!fs.existsSync(this.directory))return 0;
+    const keep=keepIds instanceof Set?keepIds:new Set(keepIds);
+    let removed=0;
+    for(const entry of fs.readdirSync(this.directory,{withFileTypes:true})){
+      const id=entry.isDirectory()?entry.name:entry.name.replace(/\.json$/,'');
+      if(!/^[a-f0-9-]{36}$/.test(id)||keep.has(id))continue;
+      try{fs.rmSync(path.join(this.directory,entry.name),{recursive:true,force:true});removed++;}
+      catch{/* 无法清理的项留待下次 */}
+    }
+    return removed;
+  }
 }
 module.exports={AttachmentStore};

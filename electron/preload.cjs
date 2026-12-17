@@ -36,4 +36,7 @@ contextBridge.exposeInMainWorld("artway", {
     ipcRenderer.on("accounts:status", handler);
     return () => ipcRenderer.removeListener("accounts:status", handler);
   },
+  getSettings: () => ipcRenderer.invoke("settings:get"),
+  setSettings: (patch) => ipcRenderer.invoke("settings:set", patch),
+  exportCustomers: () => ipcRenderer.invoke("customers:export"),
 });
