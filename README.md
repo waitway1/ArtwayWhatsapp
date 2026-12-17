@@ -2,7 +2,7 @@
 
 面向 Windows 的 WhatsApp 多账号与客户消息管理桌面软件。可在一个窗口中切换独立登录会话、管理 Excel 客户名单，并使用模板准备和跟踪消息任务。
 
-[下载 v1.0.0 Windows x64 安装包](https://github.com/waitway1/ArtwayWhatsapp/releases/download/v1.0.0/ArtwayWhatsapp-Setup-1.0.0.exe) · [查看版本说明](https://github.com/waitway1/ArtwayWhatsapp/releases/tag/v1.0.0)
+[下载 v1.0.1 Windows x64 安装包](https://github.com/waitway1/ArtwayWhatsapp/releases/download/v1.0.1/ArtwayWhatsapp-Setup-1.0.1.exe) · [查看版本说明](https://github.com/waitway1/ArtwayWhatsapp/releases/tag/v1.0.1)
 
 ## v1.0.0 界面与工作流程
 
