@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("artway", {
   listAccounts: () => ipcRenderer.invoke("accounts:list"),
   createAccount: (input) => ipcRenderer.invoke("accounts:create", input),
   renameAccount: (input) => ipcRenderer.invoke("accounts:rename", input),
+  setAccountProxy: (id, address) => ipcRenderer.invoke("accounts:set-proxy", id, address),
   removeAccount: (id) => ipcRenderer.invoke("accounts:remove", id),
   activateAccount: (id) => ipcRenderer.invoke("accounts:activate", id),
   updateCustomer: (id, draft) => ipcRenderer.invoke("customers:update", id, draft),

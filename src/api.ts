@@ -8,6 +8,7 @@ export interface BrowserFingerprint {
 export interface WhatsAppAccount {
   id: string; name: string; region: ProfileRegion; createdAt: string;
   lastOpenedAt: string | null; fingerprint: BrowserFingerprint;
+  proxyEnabled?: boolean;
 }
 export type CustomerStatus = "new" | "contacted" | "replied" | "won" | "archived";
 export interface CustomerDraft {
@@ -70,6 +71,7 @@ export interface ArtwayApi {
   listAccounts: () => Promise<WhatsAppAccount[]>;
   createAccount: (input: { name: string; region: ProfileRegion }) => Promise<WhatsAppAccount>;
   renameAccount: (input: { id: string; name: string }) => Promise<WhatsAppAccount>;
+  setAccountProxy: (id: string, address: string) => Promise<WhatsAppAccount>;
   removeAccount: (id: string) => Promise<{ ok: true }>;
   activateAccount: (id: string) => Promise<WhatsAppAccount>;
   updateCustomer: (id: string, draft: CustomerDraft) => Promise<Customer[]>;

@@ -34,6 +34,8 @@ export function App() {
   const [page, setPage] = useState<"accounts" | "customers">("accounts");
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [proxyAddress, setProxyAddress] = useState("");
+  const [proxyError, setProxyError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<WhatsAppAccount | null>(null);
   const [renameTarget, setRenameTarget] = useState<WhatsAppAccount | null>(null);
   const [busy, setBusy] = useState(false);
@@ -45,6 +47,30 @@ export function App() {
   const reportError = useCallback((reason: unknown) => {
     setError(reason instanceof Error ? reason.message : "操作没有完成，请重试。");
   }, []);
+
+  const openProfile = () => {
+    setProxyAddress("");
+    setProxyError("");
+    setProfileOpen(true);
+  };
+
+  const saveProxy = async (address: string) => {
+    if (!activeAccount) return;
+    setBusy(true);
+    setError(null);
+    setProxyError("");
+    try {
+      const account = await window.artway.setAccountProxy(activeAccount.id, address);
+      setAccounts((current) => current.map((item) => item.id === account.id ? account : item));
+      setProxyAddress("");
+      setProfileOpen(false);
+      setNotice(account.proxyEnabled ? "动态代理已保存，正在重新连接。" : "已恢复使用系统网络。");
+    } catch (reason) {
+      setProxyError(reason instanceof Error ? reason.message.replace(/^.*?Error: /, "") : "代理设置保存失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -232,7 +258,7 @@ export function App() {
               {page === "customers" ? "返回账号" : "客户管理"}
             </Btn>
             {page === "accounts" && activeAccount && <>
-              <Btn size="sm" onClick={() => setProfileOpen(true)} title="查看浏览器档案">档案</Btn>
+              <Btn size="sm" onClick={openProfile} title="查看浏览器档案">档案</Btn>
               <Btn size="sm" onClick={() => void window.artway.reloadActiveAccount().catch(reportError)} title="刷新 WhatsApp Web">刷新</Btn>
             </>}
           </div>
@@ -271,8 +297,12 @@ export function App() {
         <p className="lede">删除「{deleteTarget.name}」会清除这个档案保存的 WhatsApp 登录状态、Cookie 和本地存储。此操作无法撤销。</p>
       </Modal>}
 
-      {profileOpen && activeAccount && <Modal title="浏览器档案" eyebrow="PROFILE" wide onClose={() => setProfileOpen(false)}
-        footer={<Btn onClick={() => setProfileOpen(false)}>关闭</Btn>}>
+      {profileOpen && activeAccount && <Modal title="浏览器档案" eyebrow="PROFILE" wide onClose={() => { if (!busy) setProfileOpen(false); }}
+        footer={<>
+          {activeAccount.proxyEnabled && <Btn disabled={busy} onClick={() => void saveProxy("")}>恢复系统网络</Btn>}
+          <Btn disabled={busy} onClick={() => setProfileOpen(false)}>关闭</Btn>
+          <Btn variant="primary" disabled={busy || !proxyAddress.trim()} onClick={() => void saveProxy(proxyAddress)}>保存代理并重连</Btn>
+        </>}>
         <div className="blk-list">
           {([
             ["账号名称", activeAccount.name], ["档案编码", activeAccount.fingerprint.profileCode],
@@ -282,7 +312,13 @@ export function App() {
             ["最近打开", activeAccount.lastOpenedAt ? new Date(activeAccount.lastOpenedAt).toLocaleString("zh-CN") : "—"],
           ] as Array<[string, string]>).map(([k, v]) => <div key={k}><span>{k}</span><span>{v}</span></div>)}
         </div>
-        <p className="note">每个账号使用独立分区 persist:artway-account-{activeAccount.id}，登录状态互不干扰。</p>
+        <Field label={activeAccount.proxyEnabled ? "动态代理地址（已配置）" : "动态代理地址（当前使用系统网络）"}>
+          <input className="input" type="password" autoComplete="off" spellCheck={false}
+            value={proxyAddress} placeholder="http://用户名:密码@主机:端口"
+            onChange={(event) => setProxyAddress(event.target.value)} />
+        </Field>
+        <p className="note">支持 HTTP、HTTPS 和无认证 SOCKS5。填写代理服务商提供的服务器地址。出口 IP 由服务商轮换。</p>
+        {proxyError && <p className="hot" role="alert">{proxyError}</p>}
       </Modal>}
     </main>
   );

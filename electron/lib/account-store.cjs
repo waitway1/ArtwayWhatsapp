@@ -38,6 +38,19 @@ class AccountStore {
     return structuredClone(account);
   }
 
+  setProxy(id, encryptedProxy) {
+    const account = this.#find(id);
+    const previous = account.encryptedProxy;
+    account.encryptedProxy = encryptedProxy;
+    try {
+      this.#write();
+    } catch (error) {
+      account.encryptedProxy = previous;
+      throw error;
+    }
+    return structuredClone(account);
+  }
+
   touch(id) {
     const account = this.#find(id);
     account.lastOpenedAt = new Date().toISOString();

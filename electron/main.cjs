@@ -7,6 +7,7 @@ const {
   BrowserWindow,
   dialog,
   ipcMain,
+  safeStorage,
   session,
   WebContentsView,
   Tray,
@@ -19,6 +20,7 @@ const { buildFingerprint } = require("./lib/fingerprint.cjs");
 const { readCustomerWorkbook } = require("./lib/customer-import.cjs");
 const { CustomerStore } = require("./lib/customer-store.cjs");
 const { configureAccountSession } = require("./lib/browser-session.cjs");
+const { parseAccountProxy, configureAccountProxy } = require("./lib/account-proxy.cjs");
 const { CampaignStore } = require("./lib/campaign-store.cjs");
 const { CampaignService } = require("./lib/campaign-service.cjs");
 const { sendWhatsAppMessage } = require("./lib/whatsapp-sender.cjs");
@@ -265,6 +267,12 @@ async function applyFingerprint(view, account) {
   ]);
 }
 
+function accountForRenderer({ encryptedProxy, ...account }) {
+  return { ...account, proxyEnabled: Boolean(encryptedProxy) };
+}
+
+const proxyConfiguration = new WeakMap();
+
 function getOrCreateAccountView(account) {
   if (accountViews.has(account.id)) {
     const existing = accountViews.get(account.id);
@@ -274,7 +282,6 @@ function getOrCreateAccountView(account) {
   }
 
   const accountSession = session.fromPartition(partitionName(account.id), { cache: true });
-  configureAccountSession(accountSession, { preconnect: !useMockBrowser });
 
   const view = new WebContentsView({
     webPreferences: {
@@ -297,7 +304,9 @@ function getOrCreateAccountView(account) {
     event.preventDefault();
     openExternalSafely(targetUrl);
   });
-  view.webContents.on("did-start-loading", () => emitStatus(account.id, "loading"));
+  view.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) emitStatus(account.id, "loading");
+  });
   view.webContents.on("did-finish-load", () => {
     view.needsRecovery = false;
     emitStatus(account.id, "ready", view.webContents.getURL());
@@ -318,10 +327,42 @@ function getOrCreateAccountView(account) {
 
   accountViews.set(account.id, view);
   emitStatus(account.id, "loading");
-  view.initialLoad = applyFingerprint(view, account)
-    .catch((error) => emitStatus(account.id, "error", `浏览器档案应用失败: ${error.message}`))
-    .then(() => view.webContents.loadURL(useMockBrowser ? `${MOCK_URL}?name=${encodeURIComponent(account.name)}` : WHATSAPP_URL))
-    .catch((error) => { view.needsRecovery = true; emitStatus(account.id, "error", error.message); });
+  const previous = proxyConfiguration.get(accountSession) ?? Promise.resolve();
+  const configured = previous.catch(() => {}).then(async () => {
+    if (view.webContents.isDestroyed()) return;
+    try {
+      const proxy = account.encryptedProxy
+        ? parseAccountProxy(safeStorage.decryptString(Buffer.from(account.encryptedProxy, "base64")))
+        : null;
+      if (proxy) {
+        view.webContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+        view.webContents.on("login", (event, _details, authInfo, callback) => {
+          if (!authInfo.isProxy || authInfo.host.toLowerCase() !== proxy.host
+            || authInfo.port !== proxy.port || !proxy.username) return;
+          event.preventDefault();
+          callback(proxy.username, proxy.password);
+        });
+      }
+      await configureAccountProxy(accountSession, proxy);
+      if (!view.webContents.isDestroyed()) {
+        configureAccountSession(accountSession, { preconnect: !proxy && !useMockBrowser });
+      }
+    } catch {
+      throw new Error("无法应用浏览器代理，请检查浏览器档案中的代理设置。");
+    }
+  });
+  proxyConfiguration.set(accountSession, configured);
+  view.initialLoad = configured.then(async () => {
+    if (view.webContents.isDestroyed()) throw new Error("账号浏览器已关闭。");
+    await applyFingerprint(view, account)
+      .catch((error) => emitStatus(account.id, "error", `浏览器档案应用失败: ${error.message}`));
+    await view.webContents.loadURL(useMockBrowser ? `${MOCK_URL}?name=${encodeURIComponent(account.name)}` : WHATSAPP_URL);
+  });
+  void view.initialLoad.catch((error) => {
+    if (accountViews.get(account.id) !== view || view.webContents.isDestroyed()) return;
+    view.needsRecovery = true;
+    emitStatus(account.id, "error", error.message);
+  });
   return view;
 }
 
@@ -435,7 +476,7 @@ function registerIpcHandlers() {
   });
   handle("campaigns:start", (_event, input) => campaignService.start({...input,attachments:attachmentStore.resolveMany(input.attachmentIds).map(({previewUrl,...attachment})=>attachment)}));
   handle("campaigns:control", (_event, id, action) => campaignService.control(id, action));
-  handle("accounts:list", () => accountStore.list());
+  handle("accounts:list", () => accountStore.list().map(accountForRenderer));
 
   handle("customers:update", (_event, id, draft) => customerStore.update(id, draft));
   handle("customers:record-contact", (_event, id) => customerStore.recordContact(id));
@@ -449,7 +490,10 @@ function registerIpcHandlers() {
     activeAccountId = accountId;
     const view = getOrCreateAccountView(account);
     view.setBounds(browserBounds);
-    if (!useMockBrowser) await view.webContents.loadURL(`https://web.whatsapp.com/send?phone=${customer.phone}`);
+    if (!useMockBrowser) {
+      await view.initialLoad;
+      await view.webContents.loadURL(`https://web.whatsapp.com/send?phone=${customer.phone}`);
+    }
     attachActiveView();
     return { ok: true };
   });
@@ -599,7 +643,28 @@ function registerIpcHandlers() {
 
   handle("accounts:rename", (_event, input) => {
     if (!input || typeof input.id !== "string") throw new Error("账号资料无效。");
-    return accountStore.rename(input.id, input.name);
+    return accountForRenderer(accountStore.rename(input.id, input.name));
+  });
+
+  handle("accounts:set-proxy", (_event, id, address) => {
+    if (typeof id !== "string" || typeof address !== "string") throw new Error("代理设置无效。");
+    if (campaignService.isBusy(id)) throw new Error("该账号正在群发，请先暂停任务。");
+    const value = address.trim();
+    if (value) {
+      parseAccountProxy(value);
+      if (!safeStorage.isEncryptionAvailable()) throw new Error("系统加密不可用，无法保存代理设置。");
+    }
+    const account = accountStore.setProxy(id, value ? safeStorage.encryptString(value).toString("base64") : null);
+    const view = accountViews.get(id);
+    if (view) {
+      destroyView(view);
+      accountViews.delete(id);
+    }
+    if (activeAccountId === id || view) {
+      getOrCreateAccountView(account);
+      attachActiveView();
+    }
+    return accountForRenderer(account);
   });
 
   handle("accounts:remove", async (_event, id) => {
@@ -627,7 +692,7 @@ function registerIpcHandlers() {
     const view = campaignService.isBusy(id) ? accountViews.get(id) : getOrCreateAccountView(account);
     if (view && view !== sendingView) view.setBounds(browserBounds);
     attachActiveView();
-    return accountStore.touch(id);
+    return accountForRenderer(accountStore.touch(id));
   });
 
   handle("browser:reload", () => {
@@ -635,8 +700,10 @@ function registerIpcHandlers() {
     if (!activeAccountId) throw new Error("请先选择一个账号。");
     const view = accountViews.get(activeAccountId);
     if (!view) throw new Error("账号浏览器尚未打开。");
-    if (view.needsRecovery || view.webContents.isDestroyed()) {
-      const replacement = getOrCreateAccountView(accountStore.get(activeAccountId));
+    const account = accountStore.get(activeAccountId);
+    if (view.needsRecovery || view.webContents.isDestroyed() || account.encryptedProxy) {
+      view.needsRecovery = true;
+      const replacement = getOrCreateAccountView(account);
       replacement.setBounds(browserBounds);
       attachActiveView();
     } else view.webContents.reload();

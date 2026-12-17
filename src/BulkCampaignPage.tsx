@@ -30,6 +30,24 @@ function recent(customer: Customer, days: number) {
   );
 }
 
+function MessagePreview({ body, attachments }: { body: string; attachments: MessageAttachment[] }) {
+  const message = body.trim();
+  return (
+    <div className="message-preview" role="region" aria-label="聊天消息预览">
+      {!message && !attachments.length && <p className="message-preview-empty">输入消息或添加图片、附件后，即可预览。</p>}
+      {message && <div className="message-preview-bubble message-preview-text" dir="auto">{message}</div>}
+      {attachments.map((attachment) => (
+        <div className={`message-preview-bubble message-preview-${attachment.kind}`} key={attachment.id}>
+          {attachment.kind === "image" && attachment.previewUrl
+            ? <img src={attachment.previewUrl} alt={attachment.name} />
+            : <><strong dir="auto">{attachment.name}</strong>
+              <small>{attachment.kind === "image" ? "图片 · 无法预览" : "附件"}</small></>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function BulkCampaignPage({ candidates, accounts, activeId, modelName, onBack, onCustomers }: Props) {
   const [contactCount, setContactCount] = useState("");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -283,14 +301,10 @@ export function BulkCampaignPage({ candidates, accounts, activeId, modelName, on
           <Eyebrow>PREVIEW / 消息预览</Eyebrow>
           <div className="blk-big num" style={{ marginTop: 12 }}>{recipientCount}</div>
           <p className="note">待发送号码 · {accounts.find((a) => a.id === accountId)?.name || "尚未选择账号"}</p>
-          <div className="bulk-line" style={{ marginTop: 16, display: "block", whiteSpace: "pre-wrap" }}>
+          <p className="note" style={{ marginTop: 12 }}>
             {mode === "test" ? (testPhone ? "+" + testPhone : "测试号码") : preview?.name || "尚未选择客户"}
-            <div style={{ marginTop: 12, borderTop: "1px solid var(--rule)", paddingTop: 12 }}>
-              {body || (attachments.length ? "" : "在左侧输入消息或添加图片、附件。")}
-              {attachments.map((a) => <div key={a.id} className="note">⌁ {a.name}</div>)}
-            </div>
-          </div>
-          <p className="note" style={{ marginTop: 8 }}>文字、图片、附件会依次发出，全部确认成功后记录一次联系。</p>
+          </p>
+          <MessagePreview body={body} attachments={attachments} />
 
           <div style={{ marginTop: 32, borderTop: "2px solid var(--rule-strong)", paddingTop: 12 }}>
             <Eyebrow>RESULT / 发送任务</Eyebrow>
@@ -341,10 +355,7 @@ export function BulkCampaignPage({ candidates, accounts, activeId, modelName, on
         <p className="lede">发送账号：{accounts.find((a) => a.id === accountId)?.name}</p>
         <p className="lede">{mode === "test" ? `只发送到测试号码 +${testPhone}`
           : `选中 ${recipientCount} 位客户，预计发送 ${sendCount} 位；其余按设置跳过。`}</p>
-        <div className="bulk-line" style={{ whiteSpace: "pre-wrap", display: "block" }}>
-          {body || "(无文字内容)"}
-          {attachments.length > 0 && <p className="note" style={{ marginTop: 8 }}>图片 / 附件：{attachments.map((a) => a.name).join("、")}</p>}
-        </div>
+        <MessagePreview body={body} attachments={attachments} />
         <p className="hot">消息会实际发送。仅成功记录联系，失败或待核实不计数。</p>
       </Modal>}
 
